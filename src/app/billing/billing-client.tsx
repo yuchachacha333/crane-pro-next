@@ -35,6 +35,7 @@ type Job = {
   unit_price: number | null;
   total_sales_amount: number | null;
   notes: string | null;
+  invoice_note?: string | null;
   is_cancelled: boolean | null;
   start_time: string | null;
   end_time: string | null;
@@ -134,6 +135,7 @@ export default function BillingClient() {
     name: string;
     postal: string;
     address: string;
+    closeDate: string;
     lines: InvoiceLine[];
     sumitomo?: { contact: string; quoteNo: string; jobCode: string; lines: SumitomoLine[] };
   } | null>(null);
@@ -249,7 +251,7 @@ export default function BillingClient() {
     let cancelled = false;
     setLoading(true);
     const columns =
-      'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, notes, is_cancelled, start_time, end_time, work_hours';
+      'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, start_time, end_time, work_hours';
     const loadJobs = (fields: string) =>
       supabase
         .from('dispatches')
@@ -260,6 +262,10 @@ export default function BillingClient() {
     loadJobs(columns).then(async (first) => {
       let result = first;
       let fields = columns;
+      if (result.error && /invoice_note/i.test(result.error.message)) {
+        fields = fields.replace(', invoice_note', '');
+        result = await loadJobs(fields);
+      }
       if (result.error && /client_job_code/i.test(result.error.message)) {
         fields = fields.replace(', client_job_code', '');
         result = await loadJobs(fields);
@@ -509,7 +515,7 @@ export default function BillingClient() {
         qty: unpriced ? '' : 1,
         price: unpriced ? '' : job.base ?? '',
         amount: unpriced ? '' : job.base ?? '',
-        note: [job.notes || '', unpriced ? '単価未入力' : ''].filter(Boolean).join(' '),
+        note: [job.invoice_note || '', unpriced ? '単価未入力' : ''].filter(Boolean).join(' '),
         start: shown,
         end: shown,
       };
@@ -531,8 +537,9 @@ export default function BillingClient() {
     });
     setInvoice({
       name: group.name,
-      postal: party?.postal_code || '',
+      postal: postalOf(party?.postal_code),
       address: [party?.address1, party?.address2].filter(Boolean).join(' '),
+      closeDate: period?.end || '',
       lines,
     });
   }
@@ -592,6 +599,7 @@ export default function BillingClient() {
       name: group.name,
       postal: postalOf(party?.postal_code),
       address: [party?.address1, party?.address2].filter(Boolean).join(' '),
+      closeDate: period?.end || '',
       lines: [],
       sumitomo: {
         contact: pickContact(site.jobs) || (contactNames[group.code] || [])[0] || '',
@@ -856,7 +864,7 @@ export default function BillingClient() {
       )}
       {invoice && (
         <InvoicePreview
-          customer={{ name: invoice.name, postal: invoice.postal, address: invoice.address }}
+          customer={{ name: invoice.name, postal: invoice.postal, address: invoice.address, closeDate: invoice.closeDate }}
           lines={invoice.lines}
           sumitomo={invoice.sumitomo}
           onClose={() => setInvoice(null)}

@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Save, Search, Trash2 } from 'lucide-react';
 import AppSidebar from '@/components/app-sidebar';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 import { lookupPostal } from '@/lib/address-lookup';
-import { geocodeAddress } from '@/lib/geo';
+import { formatCoordinate, geocodeAddress } from '@/lib/geo';
 import { nextMasterCode } from '@/lib/next-code';
 import { MASTER_FORMS, fieldsOf, masterKey, type MasterDefinition, type MasterField } from '@/lib/master-forms';
 
@@ -38,6 +38,7 @@ export default function MastersClient() {
   const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const pointTicket = useRef(0);
 
   const master = useMemo(
     () => MASTER_FORMS.find((item) => masterKey(item) === table) ?? MASTER_FORMS[0],
@@ -115,22 +116,28 @@ export default function MastersClient() {
       const value = row[field.key];
       if (field.kind === 'bool') next[field.key] = value === true || value === 'true' || value === 1 ? '1' : '';
       else if (field.kind === 'date') next[field.key] = asText(value).slice(0, 10);
-      else next[field.key] = asText(value);
+      else if ((field.key === 'latitude' || field.key === 'longitude') && value != null && value !== '') {
+        const num = Number(value);
+        next[field.key] = Number.isFinite(num) ? formatCoordinate(num) : asText(value);
+      } else next[field.key] = asText(value);
     }
     setSelectedId(row.id);
     setDraft(next);
     setMessage('');
     setError('');
+    const address = [asText(row.address1), asText(row.address2)].filter(Boolean).join(' ');
+    const autoPoint = fieldsOf(master).some((field) => field.key === 'latitude' && field.auto);
+    if (autoPoint && address && (!next.latitude || !next.longitude)) void fillCoordinates(address);
   }
 
   function startNew() {
     const next: Record<string, string> = {};
-    for (const field of fieldsOf(master)) next[field.key] = '';
+    for (const field of fieldsOf(master)) next[field.key] = field.options?.[0] || '';
     setSelectedId('new');
     setDraft(next);
     setMessage('');
     setError('');
-    const auto = fieldsOf(master).find((field) => field.auto);
+    const auto = fieldsOf(master).find((field) => field.key === 'code' && field.auto);
     if (!auto || !companyId) return;
     void nextMasterCode(master.table, companyId, master.match)
       .then((code) => setDraft((current) => ({ ...current, [auto.key]: code })))
@@ -138,6 +145,7 @@ export default function MastersClient() {
   }
 
   function changeTable(next: string) {
+    pointTicket.current += 1;
     setTable(next);
     setQuery('');
     setRows([]);
@@ -148,6 +156,20 @@ export default function MastersClient() {
     setDraft({});
     setMessage('');
     setError('');
+  }
+
+  async function fillCoordinates(address: string) {
+    if (!fieldsOf(master).some((field) => field.key === 'latitude' && field.auto)) return;
+    const query = address.trim();
+    if (query.length < 2) return;
+    const ticket = ++pointTicket.current;
+    const point = await geocodeAddress(query);
+    if (ticket !== pointTicket.current || !point) return;
+    setDraft((current) => ({
+      ...current,
+      latitude: formatCoordinate(point.lat),
+      longitude: formatCoordinate(point.lng),
+    }));
   }
 
   async function fillAddress(field: MasterField, value: string) {
@@ -163,11 +185,14 @@ export default function MastersClient() {
         [field.key]: found.zip || current[field.key],
         [field.zipFor as string]: found.address,
       }));
+      void fillCoordinates(found.address);
       return;
     }
     if (!field.addressFor) return;
     const found = await lookupPostal({ address: value });
     if (found.zip) setDraft((current) => ({ ...current, [field.addressFor as string]: found.zip }));
+    const extra = master.table === 'customers' ? (draft.address2 || '').trim() : '';
+    void fillCoordinates([value, extra].filter(Boolean).join(' '));
   }
 
   async function lookupCustomer(code: string) {
@@ -190,7 +215,7 @@ export default function MastersClient() {
     let code = (draft.code || '').trim();
     const name = (draft.name || '').trim();
     const autoCode = fieldsOf(master).some((field) => field.key === 'code' && field.auto);
-    if (!code && autoCode) {
+    if (selectedId === 'new' && autoCode) {
       try {
         code = await nextMasterCode(master.table, companyId, master.match);
       } catch (err) {
@@ -276,6 +301,12 @@ export default function MastersClient() {
     }
     const saved = data as Row;
     setSelectedId(saved.id);
+    setDraft((current) => ({
+      ...current,
+      code: asText(saved.code),
+      ...(saved.latitude != null ? { latitude: formatCoordinate(Number(saved.latitude)) } : {}),
+      ...(saved.longitude != null ? { longitude: formatCoordinate(Number(saved.longitude)) } : {}),
+    }));
     if (wageSkipped) {
       setError('氏名などは保存しました。日給の列がまだないため、日給は保存できていません。Supabaseで supabase/operator_daily_wage.sql を実行してください。山科重機工業の従業員は、それまでは2万円で計算します。');
     } else {
@@ -428,7 +459,14 @@ export default function MastersClient() {
                               {field.label}
                               {field.required ? ' *' : ''}
                             </span>
-                            {field.kind === 'textarea' ? (
+                            {field.auto ? (
+                              <p className="mt-1 flex h-10 items-center rounded-xl bg-slate-100 px-3 font-bold text-slate-800">
+                                {draft[field.key] ||
+                                  (field.key === 'latitude' || field.key === 'longitude'
+                                    ? '住所を入れると自動で出ます'
+                                    : '保存すると自動で付きます')}
+                              </p>
+                            ) : field.kind === 'textarea' ? (
                               <textarea
                                 value={draft[field.key] || ''}
                                 onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}
@@ -437,6 +475,18 @@ export default function MastersClient() {
                                 rows={2}
                                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold"
                               />
+                            ) : field.kind === 'select' ? (
+                              <select
+                                value={draft[field.key] || field.options?.[0] || ''}
+                                onChange={(event) => setDraft((current) => ({ ...current, [field.key]: event.target.value }))}
+                                className="mt-1 w-full h-10 rounded-xl border border-slate-300 bg-white px-3 font-bold"
+                              >
+                                {(field.options || []).map((option) => (
+                                  <option key={option} value={option}>
+                                    {option}
+                                  </option>
+                                ))}
+                              </select>
                             ) : field.kind === 'bool' ? (
                               <input
                                 type="checkbox"
@@ -455,13 +505,7 @@ export default function MastersClient() {
                                   setDraft((current) => ({ ...current, [field.key]: value }));
                                   if (field.zipFor && value.replace(/\D/g, '').length === 7) void fillAddress(field, value);
                                 }}
-                                placeholder={
-                                  field.auto
-                                    ? '空欄なら保存時に自動で番号が入ります'
-                                    : field.zipFor
-                                      ? '7桁で住所が出ます'
-                                      : undefined
-                                }
+                                placeholder={field.zipFor ? '7桁で住所が出ます' : undefined}
                                 onBlur={(event) => {
                                   if (field.key === 'customer_code') void lookupCustomer(event.target.value);
                                   if (field.zipFor || field.addressFor) void fillAddress(field, event.target.value);

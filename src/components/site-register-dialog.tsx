@@ -20,6 +20,7 @@ type Props = {
   companyId: string;
   draft: SiteDraft;
   onClose: () => void;
+  onDeleted?: () => void;
   onCreated: (site: {
     id: string;
     code: string;
@@ -34,7 +35,7 @@ type Props = {
   }) => void;
 };
 
-export default function SiteRegisterDialog({ companyId, draft, onClose, onCreated }: Props) {
+export default function SiteRegisterDialog({ companyId, draft, onClose, onCreated, onDeleted }: Props) {
   const [code, setCode] = useState('');
   const [name, setName] = useState(draft.name);
   const [postal, setPostal] = useState('');
@@ -151,10 +152,24 @@ export default function SiteRegisterDialog({ companyId, draft, onClose, onCreate
     });
   }
 
+  async function remove() {
+    if (!draft.siteId || !onDeleted) return;
+    if (!window.confirm(`「${name.trim() || 'この現場'}」を現場マスタから削除します。`)) return;
+    setSaving(true);
+    setError('');
+    const { error: deleteError } = await supabase.from('sites').delete().eq('id', draft.siteId);
+    setSaving(false);
+    if (deleteError) {
+      setError(deleteError.message || '現場を削除できません');
+      return;
+    }
+    onDeleted();
+  }
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-950/50 p-4">
       <form
-        className="bg-white w-full max-w-lg rounded-2xl shadow-2xl p-5"
+        className="mx-auto my-4 w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl"
         onSubmit={(event) => {
           event.preventDefault();
           void save();
@@ -222,11 +237,21 @@ export default function SiteRegisterDialog({ companyId, draft, onClose, onCreate
           </label>
         </div>
         {error && <p className="mt-3 text-sm font-bold text-rose-700">{error}</p>}
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="h-10 px-4 rounded-xl border border-slate-300 font-extrabold text-sm">
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          {editing && onDeleted && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void remove()}
+              className="mr-auto h-11 px-4 rounded-xl border border-rose-300 text-sm font-extrabold text-rose-700 disabled:opacity-50"
+            >
+              この現場を削除
+            </button>
+          )}
+          <button type="button" onClick={onClose} className="h-11 px-4 rounded-xl border border-slate-300 font-extrabold text-sm">
             キャンセル
           </button>
-          <button type="submit" disabled={saving} className="h-10 px-4 rounded-xl bg-[#121826] text-white font-extrabold text-sm disabled:opacity-50">
+          <button type="submit" disabled={saving} className="h-11 px-4 rounded-xl bg-[#121826] text-white font-extrabold text-sm disabled:opacity-50">
             {saving ? '保存中...' : editing ? '保存する' : '登録して配車に入れる'}
           </button>
         </div>

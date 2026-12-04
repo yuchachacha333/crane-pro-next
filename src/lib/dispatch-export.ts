@@ -1,4 +1,11 @@
 import ExcelJS from 'exceljs';
+import { formatJapaneseMonthDay, getWeekday } from '@/lib/crane-utils';
+
+function workDayLabel(iso: string) {
+  const day = formatJapaneseMonthDay(iso);
+  if (!day || day === iso) return iso;
+  return `${day}（${getWeekday(iso)}）`;
+}
 
 export type ExportJob = {
   work_date: string;
@@ -130,7 +137,7 @@ export async function buildInstructionBook(label: string, jobs: ExportJob[]): Pr
     const hours = [job.start_time, job.end_time].filter(Boolean).join(' – ');
     const hourText = hours + (job.work_hours != null ? `（${job.work_hours}時間）` : '');
     const lines: [string, string][] = [
-      ['作業日', job.work_date],
+      ['作業日', workDayLabel(job.work_date)],
       ['入場時間', job.entry_time],
       ['オペレーター', job.operator_name],
       ['作業時間', hourText],
@@ -139,7 +146,7 @@ export async function buildInstructionBook(label: string, jobs: ExportJob[]): Pr
       ['元請', job.prime_contractor || job.customer_name],
       ['機種', machineOf(job)],
       ['担当者', [job.contact_name, job.contact_tel].filter(Boolean).join(' ')],
-      ['備考', job.notes],
+      ['備考', job.notes || ''],
     ];
     lines.forEach(([caption, value], line) => {
       const rowNumber = line + 4;

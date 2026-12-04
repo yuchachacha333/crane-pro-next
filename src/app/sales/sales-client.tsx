@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
@@ -240,7 +240,7 @@ export default function SalesClient() {
 
         {view === 'supplier' && totals.costMissing > 0 && (
           <p className="mb-3 rounded-xl bg-amber-50 px-4 py-2 text-sm font-bold text-amber-900">
-            仕入金額が未入力の外注が {totals.costMissing}件あります。配車の「詳細・売上」→「庸車・日程変更」で入力すると、ここに支払額が出ます。
+            仕入金額が未入力の外注が {totals.costMissing}件あります。配車の「詳細」→「配車・作業指示」で入力すると、ここに支払額が出ます。
           </p>
         )}
         {loading && <p className="text-sm font-bold text-slate-600">集計しています...</p>}
@@ -260,12 +260,19 @@ export default function SalesClient() {
                 </tr>
               </thead>
               <tbody>
-                {groups.map((g) => {
+                {groups.length === 0 && !loading ? (
+                  <tr>
+                    <td colSpan={columns} className="border border-slate-300 px-4 py-6 text-sm font-bold text-slate-600">
+                      この月のデータはありません。
+                    </td>
+                  </tr>
+                ) : (
+                  groups.map((g) => {
                   const isOpen = open === g.key;
                   const models = [...new Set(g.rows.map((row) => (row.requested_model || '').trim() || '機種未入力'))];
-                  return (
-                    <React.Fragment key={g.key}>
+                  const summary = (
                       <tr
+                        key={g.key}
                         onClick={() => setOpen(isOpen ? null : g.key)}
                         className="cursor-pointer border-t border-slate-200 hover:bg-teal-50"
                       >
@@ -289,8 +296,9 @@ export default function SalesClient() {
                           <td className={`${td} text-right font-black`}>{g.cost || view === 'supplier' ? money(g.sales - g.cost) : '—'}</td>
                         )}
                       </tr>
-                      {isOpen &&
-                        g.rows.map((r) => {
+                  );
+                  const detail = isOpen
+                    ? g.rows.map((r) => {
                           const unpriced = r.base == null && !r.extraTotal;
                           const hasSup = Boolean((r.supplier_name || '').trim());
                           const cost = r.purchase_amount != null ? Number(r.purchase_amount) : null;
@@ -330,15 +338,10 @@ export default function SalesClient() {
                               )}
                             </tr>
                           );
-                        })}                    </React.Fragment>
-                  );
-                })}
-                {!loading && groups.length === 0 && (
-                  <tr>
-                    <td colSpan={columns} className="border border-slate-300 px-4 py-6 text-sm font-bold text-slate-600">
-                      この月のデータはありません。
-                    </td>
-                  </tr>
+                        })
+                    : [];
+                  return [summary, ...detail];
+                  })
                 )}
               </tbody>
               {groups.length > 0 && (

@@ -61,6 +61,7 @@ const FILES = new Set([
   '作業指示書.xlsx',
   '配車依頼書.xlsx',
   '自社請求書.xlsx',
+  '自社見積書.xlsx',
   '住友林業ホームエンジニアリング請求書.xlsx',
 ]);
 

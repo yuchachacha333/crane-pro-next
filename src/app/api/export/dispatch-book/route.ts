@@ -49,7 +49,10 @@ export async function GET(request: Request) {
     return Response.json({ error: 'この日の出力できる配車がありません' }, { status: 404 });
   }
 
-  const label = `${formatJapaneseMonthDay(date)}（${getWeekday(date)}）${getRokuyo(date)}`;
+  const label =
+    kind === 'instruction'
+      ? `${formatJapaneseMonthDay(date)}（${getWeekday(date)}）`
+      : `${formatJapaneseMonthDay(date)}（${getWeekday(date)}）${getRokuyo(date)}`;
   const buffer = kind === 'board' ? await buildDispatchBook(label, jobs) : await buildInstructionBook(label, jobs);
   const filename = kind === 'board' ? `配車表_${date}.xlsx` : `作業指示書_${date}.xlsx`;
   return new Response(new Uint8Array(buffer), {

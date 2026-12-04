@@ -4,6 +4,7 @@ export type InvoiceCustomer = {
   name: string;
   postal: string;
   address: string;
+  closeDate?: string;
 };
 
 export type InvoiceLine = {
@@ -74,8 +75,29 @@ function moneyText(text: string) {
   return /^-?\d+(\.\d+)?$/.test(value);
 }
 
+function withPostalMark(value: string) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  return text.startsWith('〒') ? text : `〒${text}`;
+}
+
+function withAddressee(value: string) {
+  const text = String(value || '')
+    .trim()
+    .replace(/[　\s]*御中\s*$/u, '')
+    .trim();
+  if (!text) return '';
+  return `${text}　御中`;
+}
+
 function comma(value: number) {
   return String(Math.round(Number(value) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function closeDateText(iso: string) {
+  const match = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return '';
+  return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
 export function fillInvoiceLayout(
@@ -89,18 +111,18 @@ export function fillInvoiceLayout(
   for (const row of layout.rows) {
     for (const cell of row.cells) {
       cell.text = String(cell.text || '')
-        .replaceAll('【得意先郵便番号】', customer.postal || '')
+        .replaceAll('【得意先郵便番号】', withPostalMark(customer.postal || ''))
         .replaceAll('【得意先住所】', customer.address || '')
-        .replaceAll('【得意先名】', customer.name || '')
+        .replaceAll('【得意先名】', withAddressee(customer.name || ''))
         .replaceAll('{{企業名}}', customer.name || '');
     }
   }
-  // 発行日（タイトル「請求書」の下の日付欄が空なら、今日の日付を入れる）
+  // 請求書タイトルの下の日付は、今日ではなくその請求の締め日
   {
     const dateRow = layout.rows[2];
-    if (dateRow && dateRow.cells[5] && !String(dateRow.cells[5].text || '').trim()) {
-      const now = new Date();
-      dateRow.cells[5].text = [now.getFullYear() + '年', now.getMonth() + 1 + '月', now.getDate() + '日'].join('');
+    const closeText = closeDateText(customer.closeDate || '');
+    if (dateRow && dateRow.cells[5] && closeText && !String(dateRow.cells[5].text || '').trim()) {
+      dateRow.cells[5].text = closeText;
       dateRow.cells[5].align = 'center';
     }
   }
@@ -372,4 +394,270 @@ export function fillSumitomoLayout(source: SheetLayout, lines: SumitomoLine[], h
     omitted: Math.max(0, lines.length - slots.length),
     warning: slots.length ? '' : '明細の欄が見つかりません',
   };
+}
+
+export type QuoteLine = {
+  machine: string;
+  date: string;
+  site: string;
+  qty: number | string;
+  unit: string;
+  price: number | '';
+  amount: number | '';
+  note: string;
+};
+
+export type QuoteCustomer = InvoiceCustomer & {
+  contact?: string;
+  subject?: string;
+  quoteNo?: string;
+  remark?: string;
+};
+
+function quoteMoneyKind(label: string) {
+  const key = plain(label);
+  if (!key || key.includes('機種') || key.includes('単価')) return '';
+  if (key.includes('合計請求')) return 'gross';
+  if (key.includes('消費税')) return 'tax';
+  if (key.includes('対象')) return 'net';
+  if (key.includes('合計')) return 'net';
+  return '';
+}
+
+function paintMoney(cell: SheetCell, value: number) {
+  cell.text = `¥${comma(value)}`;
+  cell.formula = false;
+  cell.align = 'right';
+  cell.wrap = false;
+  cell.bold = true;
+}
+
+/** 自社見積書。明細は2行で1件。合計請求金額は税込、10％対象は税別。 */
+export function fillQuoteLayout(source: SheetLayout, lines: QuoteLine[], customer: QuoteCustomer) {
+  const layout = JSON.parse(JSON.stringify(source)) as SheetLayout;
+  const now = new Date();
+  const issue = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
+  for (const row of layout.rows) {
+    for (const cell of row.cells) {
+      cell.text = String(cell.text || '')
+        .replaceAll('【得意先郵便番号】', customer.postal || '')
+        .replaceAll('【得意先住所】', customer.address || '')
+        .replaceAll('【得意先名】', customer.name || '')
+        .replaceAll('【担当者】', customer.contact || '');
+    }
+  }
+  for (const row of layout.rows) {
+    const label = row.cells.findIndex((cell) => plain(cell.text) === '件名：' || plain(cell.text) === '件名:');
+    if (label < 0) continue;
+    const labelCell = row.cells[label];
+    labelCell.text = '件名：';
+    labelCell.align = 'left';
+    labelCell.valign = 'center';
+    labelCell.wrap = false;
+    if (!customer.subject) break;
+    const cell = row.cells[label + 1];
+    if (!cell) break;
+    cell.text = customer.subject;
+    cell.bold = true;
+    cell.wrap = false;
+    cell.align = 'left';
+    cell.valign = 'center';
+    break;
+  }
+  for (const row of layout.rows) {
+    if (!row.cells.some((cell) => plain(cell.text).startsWith('no'))) continue;
+    for (const cell of row.cells) {
+      if (plain(cell.text).startsWith('no') && !cell.formula) {
+        cell.text = customer.quoteNo ? `No. ${customer.quoteNo}` : 'No.';
+        cell.bold = true;
+        continue;
+      }
+      if (!cell.formula) continue;
+      cell.text = issue;
+      cell.formula = false;
+      cell.align = 'center';
+      cell.bold = true;
+    }
+    break;
+  }
+
+  let headerIndex = -1;
+  let descCol = -1;
+  let qtyCol = -1;
+  let unitCol = -1;
+  let priceCol = -1;
+  let amountCol = -1;
+  let noteCol = -1;
+  layout.rows.some((row, index) => {
+    let foundDesc = -1;
+    let foundQty = -1;
+    let foundUnit = -1;
+    let foundPrice = -1;
+    let foundAmount = -1;
+    let foundNote = -1;
+    row.cells.forEach((cell, col) => {
+      const key = plain(cell.text);
+      if (!key) return;
+      if (key === '機種' || (key.includes('機種') && key.includes('現場名'))) foundDesc = col;
+      else if (key.includes('数量')) foundQty = col;
+      else if (key === '単位' || key.startsWith('単位')) foundUnit = col;
+      else if (key.includes('単価')) foundPrice = col;
+      else if (key.includes('金額') && !key.includes('合計') && !key.includes('請求')) foundAmount = col;
+      else if (key.includes('備考')) foundNote = col;
+    });
+    if (foundDesc < 0 || foundAmount < 0) return false;
+    headerIndex = index;
+    descCol = foundDesc;
+    qtyCol = foundQty;
+    unitCol = foundUnit;
+    priceCol = foundPrice;
+    amountCol = foundAmount;
+    noteCol = foundNote;
+    return true;
+  });
+  if (headerIndex < 0) return { layout, omitted: lines.length, warning: '明細の見出しが見つかりません' };
+
+  let totalIndex = layout.rows.length;
+  for (let index = headerIndex + 1; index < layout.rows.length; index += 1) {
+    const label = layout.rows[index].cells.some((cell) => {
+      const key = plain(cell.text);
+      return key === '合計' || (key.startsWith('合計') && !key.includes('請求'));
+    });
+    if (label) {
+      totalIndex = index;
+      break;
+    }
+  }
+
+  const used = new Set<number>();
+  const slots: (typeof layout.rows)[] = [];
+  for (let index = headerIndex + 1; index < totalIndex; index += 1) {
+    if (used.has(index)) continue;
+    const row = layout.rows[index];
+    const merge = (layout.merges || []).find(
+      (item) => item.r === row.n - 1 && item.rows > 1 && (item.c === qtyCol || item.c === amountCol || item.c === priceCol)
+    );
+    const group = [row];
+    used.add(index);
+    if (merge) {
+      for (let offset = 1; offset < merge.rows; offset += 1) {
+        const next = layout.rows.findIndex((item) => item.n === row.n + offset);
+        if (next < 0 || next >= totalIndex) continue;
+        used.add(next);
+        group.push(layout.rows[next]);
+      }
+    }
+    slots.push(group);
+  }
+
+  const write = (row: (typeof layout.rows)[number] | undefined, col: number, text: string, right = false) => {
+    if (!row || col < 0) return;
+    const cell = row.cells[col];
+    if (!cell) return;
+    cell.text = text;
+    cell.formula = false;
+    cell.bold = Boolean(text);
+    if (right) {
+      cell.align = 'right';
+      cell.wrap = false;
+    }
+  };
+
+  slots.forEach((group, lineIndex) => {
+    const cols = [descCol, qtyCol, unitCol, priceCol, amountCol, noteCol];
+    for (const row of group) {
+      for (const col of cols) {
+        if (col >= 0 && row.cells[col]) {
+          row.cells[col].text = '';
+          row.cells[col].formula = false;
+        }
+      }
+    }
+    const line = lines[lineIndex];
+    if (!line) return;
+    const top = group[0];
+    const bottom = group[1] || group[0];
+    const place = [line.date, line.site].filter(Boolean).join('　');
+    write(top, descCol, line.machine || place);
+    if (group[1] && !line.machine) write(bottom, descCol, place);
+    const descCell = top.cells[descCol];
+    if (descCell && line.machine) {
+      descCell.align = 'center';
+      descCell.valign = 'center';
+      descCell.wrap = true;
+      const headerMerge = (layout.merges || []).find((merge) => merge.r === layout.rows[headerIndex].n - 1 && merge.c === descCol);
+      const descCols = headerMerge?.cols || 1;
+      const topNo = top.n - 1;
+      const rowSpan = bottom.n - top.n + 1;
+      layout.merges = (layout.merges || []).filter((merge) => {
+        const hitsRow = merge.r < topNo + rowSpan && merge.r + merge.rows > topNo;
+        const hitsCol = merge.c < descCol + descCols && merge.c + merge.cols > descCol;
+        return !(hitsRow && hitsCol);
+      });
+      layout.merges.push({ r: topNo, c: descCol, rows: rowSpan, cols: descCols });
+    }
+    const priced = line.amount !== '' && line.amount != null;
+    write(top, qtyCol, line.qty === '' || line.qty == null ? '' : String(line.qty));
+    write(top, unitCol, line.unit || '');
+    for (const col of [qtyCol, unitCol]) {
+      const cell = top.cells[col];
+      if (!cell || col < 0) continue;
+      cell.align = 'center';
+      cell.valign = 'center';
+    }
+    write(top, priceCol, line.price === '' || line.price == null ? '' : comma(Number(line.price)), true);
+    write(top, amountCol, priced ? comma(Number(line.amount)) : '', true);
+    write(top, noteCol, line.note || '');
+    const noteCell = top.cells[noteCol];
+    if (noteCell && noteCell.text) noteCell.wrap = true;
+  });
+
+  let base = 0;
+  for (const line of lines) {
+    if (line.amount === '' || line.amount == null) continue;
+    const amount = Number(line.amount);
+    if (Number.isFinite(amount)) base += amount;
+  }
+  base = Math.round(base);
+  const tax = Math.round(base * 0.1);
+  const footer = layout.rows[totalIndex];
+  if (footer && totalIndex < layout.rows.length) {
+    for (const cell of footer.cells) {
+      if (cell.formula || moneyText(cell.text)) paintMoney(cell, base);
+    }
+  }
+  const colKind: string[] = [];
+  for (let index = 0; index < headerIndex; index += 1) {
+    let left = '';
+    layout.rows[index].cells.forEach((cell, col) => {
+      const kind = quoteMoneyKind(cell.text);
+      if (kind && !cell.formula) {
+        colKind[col] = kind;
+        left = kind;
+      }
+      if (!(cell.formula || moneyText(cell.text))) return;
+      const use = colKind[col] || left;
+      if (use === 'tax') paintMoney(cell, tax);
+      else if (use === 'gross') paintMoney(cell, base + tax);
+      else if (use === 'net') paintMoney(cell, base);
+    });
+  }
+  const remark = String(customer.remark || '').trim();
+  if (remark) {
+    for (let index = totalIndex + 1; index < layout.rows.length; index += 1) {
+      const row = layout.rows[index];
+      if (!row.cells.some((cell) => plain(cell.text) === '備考')) continue;
+      const box = (layout.merges || []).find((merge) => merge.r >= row.n && merge.cols >= 4);
+      const target = box ? layout.rows.find((item) => item.n === box.r + 1) : layout.rows[index + 1];
+      const cell = target?.cells[box ? box.c : 0];
+      if (!cell) break;
+      cell.text = remark;
+      cell.wrap = true;
+      cell.align = 'left';
+      cell.valign = 'top';
+      cell.bold = false;
+      break;
+    }
+  }
+  return { layout, omitted: Math.max(0, lines.length - slots.length), warning: '' };
 }

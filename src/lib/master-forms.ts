@@ -1,5 +1,5 @@
 export type MasterTable = 'customers' | 'customer_contacts' | 'sites' | 'operators' | 'machine_models' | 'products';
-export type FieldKind = 'text' | 'number' | 'textarea' | 'date' | 'bool';
+export type FieldKind = 'text' | 'number' | 'textarea' | 'date' | 'bool' | 'select';
 
 export type MasterField = {
   key: string;
@@ -7,6 +7,7 @@ export type MasterField = {
   kind: FieldKind;
   required?: boolean;
   auto?: boolean;
+  options?: string[];
   zipFor?: string;
   addressFor?: string;
 };
@@ -63,6 +64,18 @@ const area = (key: string, label: string): MasterField => ({ key, label, kind: '
 const number = (key: string, label: string): MasterField => ({ key, label, kind: 'number' });
 const date = (key: string, label: string): MasterField => ({ key, label, kind: 'date' });
 const bool = (key: string, label: string): MasterField => ({ key, label, kind: 'bool' });
+const choice = (key: string, label: string, options: string[]): MasterField => ({
+  key,
+  label,
+  kind: 'select',
+  options,
+});
+const autoPoint = (key: string, label: string): MasterField => ({
+  key,
+  label,
+  kind: 'number',
+  auto: true,
+});
 
 export const MASTER_FORMS: MasterDefinition[] = [
   {
@@ -84,12 +97,11 @@ export const MASTER_FORMS: MasterDefinition[] = [
       {
         name: '基本',
         fields: [
-          text('code', '得意先コード', true),
+          autoCode('code', '得意先コード'),
           text('name', '得意先名', true),
           text('search_word', '検索ワード'),
           text('kana', 'フリガナ'),
-          text('partner_type', '取引先区分'),
-          text('status', '状態'),
+          choice('partner_type', '取引先区分', ['得意先', '得意先兼仕入先']),
           area('notes', '備考'),
         ],
       },
@@ -99,8 +111,8 @@ export const MASTER_FORMS: MasterDefinition[] = [
           zip('postal_code', '郵便番号', 'address1'),
           addressOf('address1', '住所', 'postal_code'),
           text('address2', '住所下段'),
-          number('latitude', '緯度'),
-          number('longitude', '経度'),
+          autoPoint('latitude', '緯度'),
+          autoPoint('longitude', '経度'),
           text('tel', '電話番号'),
           text('tel2', '電話番号2'),
           text('fax', 'FAX'),
@@ -243,7 +255,7 @@ export const MASTER_FORMS: MasterDefinition[] = [
       {
         name: '基本',
         fields: [
-          text('code', 'オペレータコード', true),
+          autoCode('code', 'オペレータコード'),
           text('name', '氏名', true),
           text('kana', 'フリガナ'),
           text('mobile_tel', '携帯電話'),
@@ -280,7 +292,7 @@ export const MASTER_FORMS: MasterDefinition[] = [
       {
         name: '基本',
         fields: [
-          text('code', '機種ID', true),
+          autoCode('code', '機種ID'),
           text('name', '機種名', true),
         ],
       },
@@ -343,7 +355,7 @@ export const MASTER_FORMS: MasterDefinition[] = [
       {
         name: '基本',
         fields: [
-          text('code', '商品コード', true),
+          autoCode('code', '商品コード'),
           text('name', '商品名', true),
           text('name2', '商品名2'),
           text('kana', 'ふりがな'),

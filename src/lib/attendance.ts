@@ -31,10 +31,16 @@ export function resolveDailyWage(
   return companyDailyWage(companyName);
 }
 
-/** 日給 × 出勤日数。日給が無いときは null。 */
+/** 日給 × 日数。日給が無いときは null。 */
 export function payrollAmount(dailyWage: number | null, days: number): number | null {
   if (dailyWage == null || !Number.isFinite(days)) return null;
   return Math.round(dailyWage * days);
+}
+
+/** 時間外金額。日給を所定8時間で割った額に、8時間を超えた時間を掛ける。 */
+export function overtimeAmount(dailyWage: number | null, hours: number): number | null {
+  if (dailyWage == null || !Number.isFinite(hours)) return null;
+  return Math.round((dailyWage / STANDARD_DAY_HOURS) * hours);
 }
 
 export function payrollPeriod(closingMonth: string): { start: string; end: string } | null {
@@ -117,11 +123,22 @@ export type AttendancePerson = {
   missingJobs: number;
   /** 今日までの出勤日数。予定は含まない。 */
   workedDays: number;
+  /** 今日までの日勤日数。夜勤の日は含めない。 */
+  dayWorked: number;
+  /** 今日までの夜勤日数。 */
+  nightWorked: number;
+  dayScheduled: number;
+  nightScheduled: number;
+  /** 今日までの、1日8時間を超えた時間。 */
+  overtimeWorked: number;
   /** この従業員の日給。未設定なら null。 */
   dailyWage: number | null;
-  /** 日給 × 今日までの出勤日数。 */
+  dayPay: number | null;
+  nightPay: number | null;
+  overtimePay: number | null;
+  /** 日勤額 + 夜勤金額 + 時間外金額。予定は含めない。 */
   pay: number | null;
-  /** 予定日の日給合計。給与には含めない。 */
+  /** 予定日の日給と時間外。給与には含めない。 */
   scheduledPay: number | null;
 };
 
@@ -195,7 +212,15 @@ export function buildAttendance(
       scheduledNightDays: 0,
       missingJobs: 0,
       workedDays: 0,
+      dayWorked: 0,
+      nightWorked: 0,
+      dayScheduled: 0,
+      nightScheduled: 0,
+      overtimeWorked: 0,
       dailyWage: resolveDailyWage(operator?.daily_wage, companyName),
+      dayPay: null,
+      nightPay: null,
+      overtimePay: null,
       pay: null,
       scheduledPay: null,
     };
@@ -267,14 +292,32 @@ export function buildAttendance(
         person.scheduledJobs += day.jobs.length;
         person.scheduledHours += day.hours;
         person.scheduledOvertime += day.overtime;
-        if (day.night) person.scheduledNightDays += 1;
+        if (day.night) {
+          person.scheduledNightDays += 1;
+          person.nightScheduled += 1;
+        } else person.dayScheduled += 1;
+      } else if (day.night) {
+        person.nightWorked += 1;
+        person.overtimeWorked += day.overtime;
+      } else {
+        person.dayWorked += 1;
+        person.overtimeWorked += day.overtime;
       }
     }
     person.days = days;
     person.dayCount = days.length;
     person.workedDays = person.dayCount - person.scheduledDays;
-    person.pay = payrollAmount(person.dailyWage, person.workedDays);
-    person.scheduledPay = payrollAmount(person.dailyWage, person.scheduledDays);
+    person.overtimeWorked = roundHours(person.overtimeWorked);
+    person.dayPay = payrollAmount(person.dailyWage, person.dayWorked);
+    person.nightPay = payrollAmount(person.dailyWage, person.nightWorked);
+    person.overtimePay = overtimeAmount(person.dailyWage, person.overtimeWorked);
+    person.pay =
+      person.dailyWage == null ? null : (person.dayPay ?? 0) + (person.nightPay ?? 0) + (person.overtimePay ?? 0);
+    const scheduledOvertimePay = overtimeAmount(person.dailyWage, person.scheduledOvertime);
+    person.scheduledPay =
+      person.dailyWage == null
+        ? null
+        : (payrollAmount(person.dailyWage, person.dayScheduled + person.nightScheduled) ?? 0) + (scheduledOvertimePay ?? 0);
     person.hours = roundHours(person.hours);
     person.scheduledHours = roundHours(person.scheduledHours);
     person.regular = roundHours(person.regular);

@@ -38,12 +38,14 @@ export default function NamePicker({
   disabled,
   className,
   freeText,
+  browse,
   title,
   panel,
   currentId,
   mark,
   onSelect,
   onCreate,
+  onBlur,
 }: {
   value: string;
   items: NameItem[];
@@ -51,6 +53,8 @@ export default function NamePicker({
   disabled?: boolean;
   className?: string;
   freeText?: boolean;
+  /** フォーカスしたとき候補一覧を開く */
+  browse?: boolean;
   title?: string;
   panel?: boolean;
   currentId?: string;
@@ -58,6 +62,7 @@ export default function NamePicker({
   mark?: string;
   onSelect: (name: string, id?: string) => void;
   onCreate?: () => void;
+  onBlur?: () => void;
 }) {
   const touch = useTouchPad();
   const box = useRef<HTMLDivElement>(null);
@@ -194,11 +199,13 @@ export default function NamePicker({
           if (disabled) return;
           setOpen(true);
           placeList();
+          if (browse) setShowAll(true);
           if (!freeText) {
             setQuery(value);
             event.currentTarget.select();
           }
         }}
+        onBlur={() => onBlur?.()}
         onChange={(event) => {
           setShowAll(false);
           if (freeText) onSelect(event.target.value);
@@ -206,9 +213,9 @@ export default function NamePicker({
           setOpen(true);
           placeList();
         }}
-        className={`${className || ''} ${freeText ? 'pr-8' : ''}`}
+        className={`${className || ''} ${freeText || browse ? 'pr-8' : ''}`}
       />
-      {freeText && (
+      {(freeText || browse) && (
         <button
           type="button"
           disabled={disabled}
@@ -238,7 +245,7 @@ export default function NamePicker({
                 type="button"
                 onMouseDown={(event) => {
                   event.preventDefault();
-                  choose(item.name);
+                  choose(item.name, item.id);
                 }}
                 className="block w-full px-3 py-2 text-left hover:bg-teal-50"
               >

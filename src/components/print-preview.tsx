@@ -21,9 +21,16 @@ export type PrintJob = {
   entry_time: string;
   contact_name: string;
   contact_tel: string;
+  prime_contractor?: string;
   notes: string;
   request_notes?: string;
   is_cancelled: boolean;
+  unit_price?: number | null;
+  total_sales_amount?: number | null;
+  shift_type?: string;
+  start_time?: string;
+  end_time?: string;
+  work_hours?: number | null;
 };
 
 type SiteHit = { code: string; name: string; address: string };
@@ -55,8 +62,7 @@ function createdLabel(iso: string) {
 function workLabel(iso: string) {
   const match = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!match) return iso || '';
-  const rokuyo = getRokuyo(iso);
-  return `${Number(match[2])}/${Number(match[3])}（${getWeekday(iso)}）${rokuyo ? ` ${rokuyo}` : ''}`;
+  return `${Number(match[2])}月${Number(match[3])}日（${getWeekday(iso)}）`;
 }
 
 function plainName(value: string) {
@@ -156,7 +162,10 @@ function outerEdges(layout: SheetLayout, merge: { r: number; c: number; rows: nu
 }
 
 function fillText(text: string, values: Record<string, string>) {
-  return String(text || '').replace(/\{\{([^}]+)\}\}/g, (_, name: string) => {
+  let source = String(text || '');
+  const contact = String(values['担当者'] ?? '').replace(/[　\s]*様\s*$/u, '').trim();
+  if (!contact) source = source.replace(/\{\{担当者\}\}[　\s]*様/g, '');
+  return source.replace(/\{\{([^}]+)\}\}/g, (_, name: string) => {
     const value = values[String(name).trim()];
     return value == null ? '' : String(value);
   });
@@ -170,7 +179,7 @@ function siteAddress(job: PrintJob, sites: SiteHit[]) {
   return hit?.address || '';
 }
 
-function formValues(job: PrintJob, sites: SiteHit[], kind?: PrintKind) {
+function formValues(job: PrintJob, sites: SiteHit[]) {
   let machine = job.requested_model || '';
   if (!machine && job.assigned_product && job.assigned_product !== '庸車') machine = job.assigned_product;
   return {
@@ -178,12 +187,12 @@ function formValues(job: PrintJob, sites: SiteHit[], kind?: PrintKind) {
     作業日: workLabel(job.work_date),
     入場時間: clockLabel(job.entry_time),
     受付機種: machine,
-    得意先名: job.customer_name || '',
+    得意先名: String(job.prime_contractor || '').trim() || job.customer_name || '',
     現場名: job.site_name || '',
     現場住所: siteAddress(job, sites),
     担当者: String(job.contact_name || '').replace(/様$/, '').trim(),
     携帯電話: job.contact_tel || '',
-    備考: kind === 'request' ? job.request_notes || '' : job.notes || '',
+    備考: String(job.notes || '').trim() || String(job.request_notes || '').trim(),
     庸車: job.supplier_name || '',
   };
 }
@@ -295,17 +304,15 @@ function FormPage({
   sites = [],
   raw = false,
   clip = false,
-  kind,
 }: {
   layout: SheetLayout;
   job?: PrintJob;
   sites?: SiteHit[];
   raw?: boolean;
   clip?: boolean;
-  kind?: PrintKind;
 }) {
   const scale = Number(layout.scale) || 100;
-  const values = raw || !job ? {} : formValues(job, sites, kind);
+  const values = raw || !job ? {} : formValues(job, sites);
   const today = raw ? '' : createdLabel(getTodayIso());
   const at: Record<number, number> = {};
   layout.rows.forEach((row, index) => {
@@ -439,12 +446,24 @@ function FormPage({
                 if (cover[`${index}:${col}`]) return null;
                 const merge = span[`${index}:${col}`];
                 const edges = merge ? outerEdges(layout, merge) : formEdges(cell);
-                let text = raw ? cell.text || '' : fillText(cell.text || '', values);
+                const source = cell.text || '';
+                let text = raw ? source : fillText(source, values);
                 if (!raw && /^\d{4}年\d{1,2}月\d{1,2}日/.test(text)) text = today;
+                const noteCell = /\{\{\s*備考\s*\}\}/.test(source);
                 // 罫線のある表のマス目だけ切り詰め、罫線のない文章（振込先・会社情報など）は折り返し／はみ出して表示する
                 const clipCell = clip && Boolean(edges.left || edges.right || edges.top || edges.bottom);
                 const keepLines = /[\r\n]/.test(text);
-                const flow = keepLines
+                const flow = noteCell
+                  ? {
+                      whiteSpace: 'pre-wrap' as const,
+                      wordBreak: 'break-word' as const,
+                      overflowWrap: 'anywhere' as const,
+                      overflow: 'hidden' as const,
+                      verticalAlign: 'top' as const,
+                      textAlign: 'left' as const,
+                      lineHeight: 1.25,
+                    }
+                  : keepLines
                   ? { whiteSpace: 'pre' as const, wordBreak: 'keep-all' as const, overflowWrap: 'normal' as const, overflow: 'hidden' as const }
                   : cell.wrap
                     ? { whiteSpace: 'pre-wrap' as const, wordBreak: 'break-word' as const, overflow: 'hidden' as const }
@@ -470,8 +489,8 @@ function FormPage({
                         : {}),
                       WebkitPrintColorAdjust: 'exact',
                       printColorAdjust: 'exact',
-                      position: !clipCell && text && !cell.wrap ? 'relative' : undefined,
-                      ...(clipCell || cell.wrap
+                      position: !noteCell && !clipCell && text && !cell.wrap ? 'relative' : undefined,
+                      ...(noteCell || clipCell || cell.wrap
                         ? { overflow: 'hidden' as const }
                         : text
                           ? { overflow: 'visible' as const }
@@ -479,10 +498,10 @@ function FormPage({
                       textOverflow: clipCell ? 'clip' : undefined,
                     }}
                   >
-                    {keepLines ? (
-                      <Letterhead cell={cell} text={text} scale={fontScale} />
-                    ) : clipCell ? (
+                    {noteCell || clipCell ? (
                       <CellText cell={cell} text={text} scale={fontScale} />
+                    ) : keepLines ? (
+                      <Letterhead cell={cell} text={text} scale={fontScale} />
                     ) : (
                       <SheetSpill cell={cell} text={text} scale={fontScale} />
                     )}
@@ -989,8 +1008,9 @@ export default function PrintPreview({
   }, [kind]);
 
   const pages = jobs;
+  const ready = Boolean(layout);
   useEffect(() => {
-    if (!layout) return;
+    if (!ready) return;
     let cancelled = false;
     setShareFile(null);
     const timer = window.setTimeout(() => {
@@ -1002,7 +1022,7 @@ export default function PrintPreview({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [layout, kind, jobs]);
+  }, [ready, kind, jobs]);
 
   return (
     <div className="fixed inset-0 z-[60] overflow-auto bg-slate-300">
@@ -1038,7 +1058,7 @@ export default function PrintPreview({
         )}
         {layout &&
           kind !== 'board' &&
-          pages.map((job) => <FormPage key={job.id} layout={layout} job={job} sites={sites} kind={kind} />)}
+          pages.map((job) => <FormPage key={job.id} layout={layout} job={job} sites={sites} />)}
         </FitPages>
       </div>
     </div>

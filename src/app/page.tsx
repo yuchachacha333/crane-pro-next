@@ -64,6 +64,7 @@ interface DispatchRecord {
   total_sales_amount: number | null;
   notes: string;
   request_notes?: string;
+  invoice_note?: string;
   supplier_code: string;
   supplier_name: string;
   is_dispatched: boolean;
@@ -163,7 +164,7 @@ export default function CraneProApp() {
 
   // 詳細モーダル用ステート
   const [selectedJob, setSelectedJob] = useState<DispatchRecord | null>(null);
-  const [jobTab, setJobTab] = useState<'sales' | 'hire' | 'operator'>('sales');
+  const [jobTab, setJobTab] = useState<'sales' | 'hire'>('sales');
   const [extras, setExtras] = useState<ExtraLine[]>([]);
   const [savingJob, setSavingJob] = useState<boolean>(false);
 
@@ -192,7 +193,7 @@ export default function CraneProApp() {
 
   // 今日の日付は描画後に決める。初期描画で new Date() すると Next.js が事前レンダリングを止める。
   // 請求明細の「訂正処理」から来た場合は、その日付の配車を開き、詳細（売上詳細・付帯明細）を自動で開く
-  const [pendingJob, setPendingJob] = useState<{ id: string; tab: 'sales' | 'hire' | 'operator' } | null>(null);
+  const [pendingJob, setPendingJob] = useState<{ id: string; tab: 'sales' | 'hire' } | null>(null);
   const [backUrl, setBackUrl] = useState('');
   const fromBilling = Boolean(backUrl);
   useEffect(() => {
@@ -202,13 +203,21 @@ export default function CraneProApp() {
     if (job && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       const tab = params.get('tab');
       setBoardDate(date);
-      setPendingJob({ id: job, tab: tab === 'hire' || tab === 'operator' ? tab : 'sales' });
+      setPendingJob({ id: job, tab: tab === 'hire' || tab === 'operator' ? 'hire' : 'sales' });
       const back = params.get('back') || '';
       setBackUrl(back.startsWith('/billing') ? back : '');
       return;
     }
     setBoardDate(getTodayIso());
   }, []);
+
+  useEffect(() => {
+    if (!boardDate) return;
+    document.querySelector<HTMLElement>(`[data-board-day="${boardDate}"]`)?.scrollIntoView({
+      inline: 'center',
+      block: 'nearest',
+    });
+  }, [boardDate]);
 
   // 初期データ（会社ID・マスタ類）の読み込み
   useEffect(() => {
@@ -714,6 +723,21 @@ export default function CraneProApp() {
       }
     }
 
+    let invoiceNoteError = '';
+    if (!error) {
+      const invoiceSave = await supabase
+        .from('dispatches')
+        .update({ invoice_note: selectedJob.invoice_note || '' })
+        .eq('id', selectedJob.id);
+      if (invoiceSave.error && /invoice_note/i.test(invoiceSave.error.message)) {
+        if ((selectedJob.invoice_note || '').trim()) {
+          invoiceNoteError = '請求書の備考を保存するには、Supabaseで supabase/dispatch_invoice_note.sql を実行してください';
+        }
+      } else if (invoiceSave.error) {
+        invoiceNoteError = invoiceSave.error.message;
+      }
+    }
+
     let requestNoteError = '';
     if (!error) {
       const noteSave = await supabase
@@ -735,6 +759,9 @@ export default function CraneProApp() {
     } else if (purchaseError) {
       showToast(purchaseError);
       fetchDispatches();
+    } else if (invoiceNoteError) {
+      showToast(invoiceNoteError);
+      fetchDispatches();
     } else if (requestNoteError) {
       showToast(requestNoteError);
       fetchDispatches();
@@ -745,9 +772,11 @@ export default function CraneProApp() {
       showToast(supplierContactError);
       fetchDispatches();
     } else {
-      showToast('詳細と売上データを保存しました');
+      showToast('詳細を保存しました');
+      const nextDate = selectedJob.work_date;
       setSelectedJob(null);
-      fetchDispatches();
+      if (nextDate && nextDate !== boardDate) setBoardDate(nextDate);
+      else fetchDispatches();
     }
   };
 
@@ -984,6 +1013,10 @@ export default function CraneProApp() {
     if (val) rememberPurchase(row, hit?.code || '', val);
   };
   const commitSite = (row: DispatchRecord, value: string, site?: (typeof sites)[number]) => {
+    if (!value && !site) {
+      handleUpdateField(row.id, { site_name: '', site_code: '', site_address: '' });
+      return;
+    }
     const customer = site?.customer_name
       ? customers.find((item) => item.name === site.customer_name)
       : undefined;
@@ -1183,26 +1216,36 @@ export default function CraneProApp() {
                 <Printer className="w-4 h-4" />
                 <span className="hidden 2xl:inline">配車表</span>
               </button>
+              <button
+                onClick={() => setBoardDate(getTodayIso())}
+                className="inline-flex h-9 items-center px-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-700 md:hidden"
+              >
+                今日
+              </button>
             </div>
 
             {/* 日付・曜日・六曜（タップでカレンダー） */}
-            <div className="order-3 flex w-full items-center justify-center gap-2 2xl:order-2 2xl:w-auto 2xl:flex-1 2xl:gap-2">
+            <div className="order-3 -mx-2 flex w-[calc(100%+1rem)] items-center justify-center gap-1 md:mx-0 md:w-full 2xl:order-2 2xl:w-auto 2xl:flex-1 2xl:gap-2">
               <button
                 onClick={() => setBoardDate(shiftIsoDate(boardDate, -1))}
-                className="w-11 h-11 md:w-14 md:h-14 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-700"
+                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 md:h-14 md:w-14"
                 aria-label="前日"
               >
-                <ChevronLeft className="w-6 h-6 md:w-8 md:h-8" />
+                <ChevronLeft className="w-5 h-5 md:w-8 md:h-8" />
               </button>
 
-              <label className="relative flex h-11 md:h-14 min-w-0 flex-1 md:flex-none cursor-pointer items-center justify-center gap-2 md:gap-3 px-4 md:px-6 rounded-xl bg-sky-50 border border-sky-200">
-                <span className="text-lg md:text-3xl font-black text-slate-900 leading-none whitespace-nowrap">
-                  {boardDate ? formatJapaneseMonthDay(boardDate) : '…'}
-                </span>
-                <span className="text-sm md:text-lg font-bold text-sky-900 leading-none whitespace-nowrap">（{weekdayLabel}）</span>
+              <div className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-1 md:h-14 md:w-auto md:flex-none md:gap-3 md:px-4">
+                <input
+                  type="date"
+                  value={boardDate}
+                  aria-label="配車の日付"
+                  onChange={(e) => e.target.value && setBoardDate(e.target.value)}
+                  className="h-8 w-[9.25rem] shrink-0 rounded-lg border-2 border-sky-400 bg-white px-0.5 text-sm font-black text-black md:h-12 md:w-44 md:px-2 md:text-lg"
+                />
+                <span className="shrink-0 whitespace-nowrap text-[13px] font-bold leading-none text-sky-900 md:text-lg">（{weekdayLabel}）</span>
                 {rokuyoLabel && (
                   <span
-                    className={`px-1.5 md:px-2.5 py-0.5 rounded-full text-[10px] md:text-sm font-extrabold leading-none ${
+                    className={`shrink-0 whitespace-nowrap rounded-full px-1 py-0.5 text-xs font-extrabold leading-none md:px-2.5 md:text-sm ${
                       rokuyoLabel === '大安'
                         ? 'bg-rose-100 text-rose-800'
                         : rokuyoLabel === '仏滅'
@@ -1213,27 +1256,19 @@ export default function CraneProApp() {
                     {rokuyoLabel}
                   </span>
                 )}
-                <input
-                  type="date"
-                  value={boardDate}
-                  aria-label="カレンダーから日付を選ぶ"
-                  onClick={(e) => e.currentTarget.showPicker?.()}
-                  onChange={(e) => e.target.value && setBoardDate(e.target.value)}
-                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-              </label>
+              </div>
 
               <button
                 onClick={() => setBoardDate(shiftIsoDate(boardDate, 1))}
-                className="w-11 h-11 md:w-14 md:h-14 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-700"
+                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 md:h-14 md:w-14"
                 aria-label="翌日"
               >
-                <ChevronRight className="w-6 h-6 md:w-8 md:h-8" />
+                <ChevronRight className="w-5 h-5 md:w-8 md:h-8" />
               </button>
 
               <button
                 onClick={() => setBoardDate(getTodayIso())}
-                className="px-4 h-11 md:h-14 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm md:text-base font-bold text-slate-700"
+                className="hidden h-10 shrink-0 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 hover:bg-slate-50 md:inline-flex md:h-14 md:items-center md:px-4 md:text-base"
               >
                 今日
               </button>
@@ -1251,6 +1286,7 @@ export default function CraneProApp() {
                 <button
                   key={day}
                   type="button"
+                  data-board-day={day}
                   onClick={() => setBoardDate(day)}
                   className={`h-10 min-w-10 md:h-12 md:min-w-11 shrink-0 px-1.5 md:px-2 rounded-lg text-sm md:text-base font-extrabold leading-none ${
                     unassigned
@@ -1323,7 +1359,7 @@ export default function CraneProApp() {
               <table className="w-full min-w-[1180px] border-collapse text-left">
                 <thead>
                   <tr className="bg-sky-100/80 border-b-2 border-sky-300 text-slate-800 text-xs font-extrabold">
-                    <th className="p-2.5 border-r border-slate-200 w-28">操作</th>
+                    <th className="p-2.5 border-r border-slate-200 w-40">操作</th>
                     <th className="p-2.5 border-r border-slate-200 w-32">オペレーター</th>
                     <th className="p-2.5 border-r border-slate-200 w-40">庸車（仕入先）</th>
                     <th className="p-2.5 border-r border-slate-200 w-44">得意先</th>
@@ -1372,7 +1408,7 @@ export default function CraneProApp() {
                               onClick={() => openJobModal(row)}
                               className="px-2 py-1.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-bold text-xs hover:bg-teal-100"
                             >
-                              詳細・売上
+                              詳細
                             </button>
                             <button
                               onClick={() => setAttachJobId(row.id)}
@@ -1575,14 +1611,14 @@ export default function CraneProApp() {
                           {siteAddress && (
                             <div className="px-1.5 text-xs font-bold leading-snug text-slate-900 break-all">{siteAddress}</div>
                           )}
-                          <input
-                            type="text"
+                          <textarea
+                            rows={2}
                             value={row.notes || ''}
                             placeholder={siteAddress ? '追記' : '備考'}
                             onChange={(e) =>
                               handleUpdateField(row.id, { notes: e.target.value })
                             }
-                            className="w-full h-8 px-1.5 bg-transparent text-xs focus:bg-white focus:ring-2 focus:ring-teal-600 outline-none"
+                            className="w-full min-h-8 resize-y whitespace-pre-wrap break-words bg-transparent px-1.5 py-1 text-xs outline-none focus:bg-white focus:ring-2 focus:ring-teal-600"
                           />
                         </td>
 
@@ -1614,6 +1650,8 @@ export default function CraneProApp() {
                 </tbody>
               </table>
             </div>
+            {/* 一番下の行のプルダウンが画面下で切れないよう、行5件分ほどスクロールできる余白 */}
+            <div aria-hidden="true" className="hidden h-[27rem] lg:block" />
 
             {/* スマホ・タブレット用 現場カード一覧 */}
             <div className="lg:hidden space-y-3">
@@ -1671,7 +1709,7 @@ export default function CraneProApp() {
                         onClick={() => openJobModal(row)}
                         className="px-3 py-1.5 rounded-xl bg-teal-700 text-white font-bold text-xs shadow-sm"
                       >
-                        詳細・売上
+                        詳細
                       </button>
                     </div>
                   </div>
@@ -1856,12 +1894,12 @@ export default function CraneProApp() {
                     <label className="block">
                       <span className="text-[11px] font-extrabold text-slate-500">備考</span>
                       {siteAddress && <div className="mb-1 text-sm font-bold text-slate-900">{siteAddress}</div>}
-                      <input
-                        type="text"
+                      <textarea
+                        rows={2}
                         value={row.notes || ''}
                         placeholder={siteAddress ? '追記' : '備考'}
                         onChange={(e) => handleUpdateField(row.id, { notes: e.target.value })}
-                        className={fieldClass}
+                        className="w-full min-h-10 resize-y whitespace-pre-wrap break-words rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm font-bold outline-none focus:ring-2 focus:ring-teal-600"
                       />
                     </label>
                     <label className="flex items-center gap-2 text-sm font-bold text-rose-700">
@@ -1924,6 +1962,18 @@ export default function CraneProApp() {
           companyId={companyId}
           draft={siteDraft}
           onClose={() => setSiteDraft(null)}
+          onDeleted={() => {
+            const removedId = siteDraft.siteId;
+            setSites((current) => current.filter((item) => String(item.id) !== removedId));
+            handleUpdateField(siteDraft.rowId, { site_name: '', site_code: '', site_address: '' });
+            setSelectedJob((current) =>
+              current && current.id === siteDraft.rowId
+                ? { ...current, site_name: '', site_code: '', site_address: '' }
+                : current
+            );
+            setSiteDraft(null);
+            showToast('現場を削除しました');
+          }}
           onCreated={(site) => {
             setSites((current) => {
               const prev = current.find((item) => item.id === site.id);
@@ -2030,8 +2080,7 @@ export default function CraneProApp() {
             <div className="bg-white px-5 pt-2 border-b border-slate-200 flex gap-2">
               {[
                 { key: 'sales', label: '売上詳細・付帯明細' },
-                { key: 'hire', label: '庸車・日程変更' },
-                { key: 'operator', label: 'オペレーター作業指示' },
+                { key: 'hire', label: '配車・作業指示' },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -2252,21 +2301,50 @@ export default function CraneProApp() {
                       ))}
                     </div>
                   </div>
+
+                  <div className="bg-white p-4 rounded-xl border border-slate-200">
+                    <label className="block text-xs font-bold text-slate-600 mb-1">備考（請求書）</label>
+                    <textarea
+                      rows={3}
+                      value={selectedJob.invoice_note || ''}
+                      placeholder="請求書の備考欄に印刷されます"
+                      onChange={(e) => setSelectedJob({ ...selectedJob, invoice_note: e.target.value })}
+                      className="w-full resize-y whitespace-pre-wrap break-words p-3 rounded-xl border border-slate-300 font-bold"
+                    />
+                  </div>
                 </>
               )}
 
               {jobTab === 'hire' && (
                 <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="font-extrabold text-sm text-slate-800">日程変更・現場連絡先・客先設定</h3>
-                    <button
-                      type="button"
-                      onClick={() => openPrint('request', selectedJob.id)}
-                      className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-extrabold"
-                    >
-                      この行の配車依頼書
-                    </button>
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <h3 className="font-extrabold text-sm text-slate-800">日程・現場連絡・印刷</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {String(selectedJob.operator_name || '').trim() ? (
+                        <button
+                          type="button"
+                          onClick={() => openPrint('instruction', selectedJob.id)}
+                          className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-extrabold"
+                        >
+                          作業指示書を出力
+                        </button>
+                      ) : null}
+                      {String(selectedJob.supplier_name || '').trim() ? (
+                        <button
+                          type="button"
+                          onClick={() => openPrint('request', selectedJob.id)}
+                          className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-extrabold"
+                        >
+                          配車依頼書を出力
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
+                  {!String(selectedJob.operator_name || '').trim() && !String(selectedJob.supplier_name || '').trim() ? (
+                    <p className="text-xs font-bold text-slate-500">
+                      オペレーターを入れると作業指示書、庸車を入れると配車依頼書を出せます。
+                    </p>
+                  ) : null}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">作業日（日付変更）</label>
@@ -2355,153 +2433,100 @@ export default function CraneProApp() {
                           className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
                         />
                         {addressOf(selectedJob) && (
-                          <div className="shrink-0 flex flex-col gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openMap(selectedJob)}
-                              className="h-11 px-3 rounded-xl border border-slate-300 text-sm font-extrabold"
-                            >
-                              地図
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openNearby(selectedJob)}
-                              className="h-11 px-3 rounded-xl bg-slate-900 text-white text-sm font-extrabold"
-                            >
-                              探す
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openMap(selectedJob)}
+                            className="h-11 shrink-0 px-3 rounded-xl border border-slate-300 text-sm font-extrabold"
+                          >
+                            地図
+                          </button>
                         )}
                       </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">庸車（仕入先）</label>
-                      <NamePicker
-                        panel
-                        value={selectedJob.supplier_name || ''}
-                        currentId={selectedJob.supplier_code || ''}
-                        items={supplierItems}
-                        title="庸車先を選ぶ"
-                        mark="庸"
-                        placeholder="タップして選ぶ"
-                        onSelect={(name) => {
-                          const hit = customers.find(
-                            (customer) => customer.name === name && String(customer.partner_type || '').includes('仕入')
-                          );
-                          const next = {
-                            ...selectedJob,
-                            supplier_name: name,
-                            supplier_code: hit?.code || '',
-                            supplier_contact_code: '',
-                            supplier_contact_name: '',
-                            supplier_contact_tel: '',
-                            ...(name ? { operator_name: '', operator_code: '' } : { purchase_amount: null }),
-                          };
-                          setSelectedJob(next);
-                          if (name && selectedJob.purchase_amount == null) {
-                            void latestPurchase(hit?.code || '', name).then((amount) => {
-                              if (amount == null) return;
-                              setSelectedJob((current) =>
-                                current && current.id === selectedJob.id && current.supplier_name === name && current.purchase_amount == null
-                                  ? { ...current, purchase_amount: amount }
-                                  : current
-                              );
-                            });
-                          }
-                        }}
-                        className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
-                      />
+                    <div className="md:col-span-2 grid grid-cols-2 gap-3">
+                      <div className="min-w-0">
+                        <label className="block text-xs font-bold text-slate-600 mb-1">庸車（仕入先）</label>
+                        <NamePicker
+                          panel
+                          value={selectedJob.supplier_name || ''}
+                          currentId={selectedJob.supplier_code || ''}
+                          items={supplierItems}
+                          title="庸車先を選ぶ"
+                          mark="庸"
+                          disabled={Boolean(String(selectedJob.operator_name || '').trim())}
+                          placeholder={String(selectedJob.operator_name || '').trim() ? 'オペレーター指定中' : 'タップして選ぶ'}
+                          onSelect={(name) => {
+                            if (String(selectedJob.operator_name || '').trim()) return;
+                            const hit = customers.find(
+                              (customer) => customer.name === name && String(customer.partner_type || '').includes('仕入')
+                            );
+                            const next = {
+                              ...selectedJob,
+                              supplier_name: name,
+                              supplier_code: hit?.code || '',
+                              supplier_contact_code: '',
+                              supplier_contact_name: '',
+                              supplier_contact_tel: '',
+                              ...(name ? { operator_name: '', operator_code: '' } : { purchase_amount: null }),
+                            };
+                            setSelectedJob(next);
+                            if (name && selectedJob.purchase_amount == null) {
+                              void latestPurchase(hit?.code || '', name).then((amount) => {
+                                if (amount == null) return;
+                                setSelectedJob((current) =>
+                                  current && current.id === selectedJob.id && current.supplier_name === name && current.purchase_amount == null
+                                    ? { ...current, purchase_amount: amount }
+                                    : current
+                                );
+                              });
+                            }
+                          }}
+                          className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
+                        />
+                      </div>
+                      {String(selectedJob.supplier_name || '').trim() ? (
+                        <div className="min-w-0">
+                          <label className="block text-xs font-bold text-slate-600 mb-1">仕入金額（税抜）</label>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            placeholder="例: 40000"
+                            value={selectedJob.purchase_amount ?? ''}
+                            onChange={(e) =>
+                              setSelectedJob({ ...selectedJob, purchase_amount: e.target.value === '' ? null : Number(e.target.value) })
+                            }
+                            className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
+                          />
+                        </div>
+                      ) : null}
                     </div>
-                    {selectedJob.supplier_name && (
-                      <div>
-                        <label className="block text-xs font-bold text-slate-600 mb-1">仕入金額（税抜・この仕入先の最新額）</label>
+                    <div className="md:col-span-2 grid grid-cols-2 gap-3">
+                      <div className="min-w-0">
+                        <label className="block text-xs font-bold text-slate-600 mb-1">現場担当者</label>
+                        {contactChooser(
+                          selectedJob,
+                          (patch) => setSelectedJob({ ...selectedJob, ...patch }),
+                          'w-full h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white'
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <label className="block text-xs font-bold text-slate-600 mb-1">担当者TEL</label>
                         <input
-                          type="number"
-                          inputMode="numeric"
-                          placeholder="例: 40000"
-                          value={selectedJob.purchase_amount ?? ''}
+                          type="text"
+                          value={selectedJob.contact_tel || ''}
                           onChange={(e) =>
-                            setSelectedJob({ ...selectedJob, purchase_amount: e.target.value === '' ? null : Number(e.target.value) })
+                            setSelectedJob({ ...selectedJob, contact_tel: e.target.value })
                           }
                           className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
                         />
                       </div>
-                    )}
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">現場担当者</label>
-                      {contactChooser(
-                        selectedJob,
-                        (patch) => setSelectedJob({ ...selectedJob, ...patch }),
-                        'w-full h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white'
-                      )}
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">担当者携帯TEL</label>
-                      <input
-                        type="text"
-                        value={selectedJob.contact_tel || ''}
-                        onChange={(e) =>
-                          setSelectedJob({ ...selectedJob, contact_tel: e.target.value })
-                        }
-                        className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
-                      />
                     </div>
                     <div className="md:col-span-2">
-                      <label className="block text-xs font-bold text-slate-600 mb-1">配車依頼書の備考</label>
-                      <textarea
-                        rows={3}
-                        value={selectedJob.request_notes || ''}
-                        placeholder="配車依頼書の備考欄に印刷されます"
-                        onChange={(e) => setSelectedJob({ ...selectedJob, request_notes: e.target.value })}
-                        className="w-full p-3 rounded-xl border border-slate-300 font-bold"
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <label className="block text-xs font-bold text-slate-600 mb-1">
-                        真の客先名（同業他社からの庸車受託時）
-                      </label>
-                      <input
-                        type="text"
-                        value={selectedJob.end_client_name || ''}
-                        onChange={(e) =>
-                          setSelectedJob({ ...selectedJob, end_client_name: e.target.value })
-                        }
-                        className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {jobTab === 'operator' && (
-                <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="font-extrabold text-sm text-slate-800">オペレーター作業指示内容</h3>
-                    <button
-                      type="button"
-                      onClick={() => openPrint('instruction', selectedJob.id)}
-                      className="h-9 px-3 rounded-lg border border-slate-300 text-xs font-extrabold"
-                    >
-                      この行の作業指示書
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">作業場所</label>
-                      <input
-                        type="text"
-                        value={selectedJob.work_location || ''}
-                        onChange={(e) =>
-                          setSelectedJob({ ...selectedJob, work_location: e.target.value })
-                        }
-                        className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
-                      />
-                    </div>
-                    <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">元請会社</label>
                       <input
                         type="text"
                         value={selectedJob.prime_contractor || ''}
+                        placeholder="記入すると依頼書・指示書の客先に表示します"
                         onChange={(e) =>
                           setSelectedJob({ ...selectedJob, prime_contractor: e.target.value })
                         }
@@ -2509,14 +2534,15 @@ export default function CraneProApp() {
                       />
                     </div>
                     <div className="md:col-span-2">
-                      <label className="block text-xs font-bold text-slate-600 mb-1">備考・注意事項</label>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">備考</label>
                       <textarea
-                        rows={3}
-                        value={selectedJob.notes || ''}
+                        rows={4}
+                        value={selectedJob.notes || selectedJob.request_notes || ''}
+                        placeholder="配車依頼書と作業指示書の備考欄に印刷されます"
                         onChange={(e) =>
-                          setSelectedJob({ ...selectedJob, notes: e.target.value })
+                          setSelectedJob({ ...selectedJob, notes: e.target.value, request_notes: e.target.value })
                         }
-                        className="w-full p-3 rounded-xl border border-slate-300 font-bold"
+                        className="w-full resize-y whitespace-pre-wrap break-words p-3 rounded-xl border border-slate-300 font-bold"
                       />
                     </div>
                   </div>

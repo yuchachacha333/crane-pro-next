@@ -99,6 +99,14 @@ export default function SuggestInput({
               setSheet(false);
             }}
             onCreate={onCreate ? () => { onCreate(); setSheet(false); } : undefined}
+            onClear={
+              value.trim()
+                ? () => {
+                    onChange('');
+                    setSheet(false);
+                  }
+                : undefined
+            }
             onClose={() => setSheet(false)}
           />
         )}
@@ -125,7 +133,7 @@ export default function SuggestInput({
         className={className}
       />
       {open &&
-        (shown.length > 0 || onCreate) &&
+        (shown.length > 0 || onCreate || Boolean(value.trim())) &&
         createPortal(
           <ul
             data-suggest-list
@@ -148,6 +156,21 @@ export default function SuggestInput({
                 </button>
               </li>
             ))}
+            {value.trim() && (
+              <li>
+                <button
+                  type="button"
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    onChange('');
+                    setOpen(false);
+                  }}
+                  className="block w-full border-t border-slate-100 bg-red-50 px-3 py-2 text-left text-sm font-extrabold text-red-700 hover:bg-red-100"
+                >
+                  選択を解除（空にする）
+                </button>
+              </li>
+            )}
             {onCreate && (
               <li>
                 <button

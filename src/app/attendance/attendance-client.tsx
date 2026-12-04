@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
-import { buildAttendance, payrollClosingMonth, payrollPeriod, type AttendanceJob, type OperatorMaster } from '@/lib/attendance';
+import { buildAttendance, overtimeAmount, payrollClosingMonth, payrollPeriod, type AttendanceJob, type OperatorMaster } from '@/lib/attendance';
 import { formatJapaneseMonthDay, getTodayIso, getWeekday } from '@/lib/crane-utils';
 import { getDefaultCompany, supabase } from '@/lib/supabase';
 
@@ -20,26 +20,42 @@ function money(value: number) {
   return `¥${Math.round(value).toLocaleString('ja-JP')}`;
 }
 
-function PayAmount({ pay, planned, workedDays }: { pay: number | null; planned: number | null; workedDays?: number }) {
-  if (pay == null) return <>未設定</>;
-  return (
-    <>
-      <div>{money(pay)}</div>
-      {planned ? (
-        <div className="text-xs font-bold text-sky-800">
-          {workedDays != null ? `${workedDays}日分　` : ''}予定分 {money(planned)}
-        </div>
-      ) : null}
-    </>
-  );
-}
+const columnTone = {
+  day: 'border-l border-slate-200',
+  night: 'border-l border-slate-200',
+  overtime: 'border-l border-slate-200',
+  total: 'border-l border-slate-200',
+} as const;
 
-function WithPlanned({ total, planned }: { total: string; planned?: string }) {
+function PayCell({
+  count,
+  amount,
+  plannedCount,
+  plannedAmount,
+  tone,
+}: {
+  count: string;
+  amount: number | null;
+  plannedCount?: string;
+  plannedAmount?: number | null;
+  tone: keyof typeof columnTone;
+}) {
   return (
-    <>
-      <div>{total}</div>
-      {planned && <div className="text-xs font-bold text-sky-800">（内予定 {planned}）</div>}
-    </>
+    <td className={`bg-white px-3 py-3 text-right align-middle whitespace-nowrap group-hover:bg-slate-50 ${columnTone[tone]}`}>
+      <div className="leading-tight">
+        <div className="flex items-baseline justify-end gap-3">
+          {count ? <span className="text-base font-black text-black">{count}</span> : null}
+          <span className="text-lg font-black text-[#1a4f86]">{amount == null ? '未設定' : money(amount)}</span>
+        </div>
+        {plannedCount || plannedAmount != null ? (
+          <div className="mt-1 flex items-baseline justify-end gap-3 text-sm">
+            <span className="font-bold text-slate-500">予定</span>
+            {plannedCount ? <span className="font-black text-black">{plannedCount}</span> : null}
+            {plannedAmount != null && <span className="font-black text-[#1a4f86]">{money(plannedAmount)}</span>}
+          </div>
+        ) : null}
+      </div>
+    </td>
   );
 }
 
@@ -54,6 +70,7 @@ export default function AttendanceClient() {
   const [error, setError] = useState('');
   const [wageColumnMissing, setWageColumnMissing] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [showIdle, setShowIdle] = useState(false);
 
   useEffect(() => {
     const iso = getTodayIso();
@@ -106,6 +123,7 @@ export default function AttendanceClient() {
     let cancelled = false;
     setLoading(true);
     setOpen(null);
+    setShowIdle(false);
     const period = payrollPeriod(month);
     if (!period) return;
     const { start, end } = period;
@@ -139,28 +157,33 @@ export default function AttendanceClient() {
     () => (today && companyName != null ? buildAttendance(operators, jobs, today, companyName) : []),
     [operators, jobs, today, companyName]
   );
-  const worked = people.filter((person) => person.dayCount > 0);
+  const active = people.filter((person) => person.dayCount > 0);
+  const idle = people.filter((person) => person.dayCount === 0);
   const totals = useMemo(
     () => ({
-      people: worked.length,
-      days: worked.reduce((sum, person) => sum + person.dayCount, 0),
-      scheduledDays: worked.reduce((sum, person) => sum + person.scheduledDays, 0),
-      hours: Math.round(worked.reduce((sum, person) => sum + person.hours, 0) * 10) / 10,
-      scheduledHours: Math.round(worked.reduce((sum, person) => sum + person.scheduledHours, 0) * 10) / 10,
-      overtime: Math.round(worked.reduce((sum, person) => sum + person.overtime, 0) * 10) / 10,
-      scheduledOvertime: Math.round(worked.reduce((sum, person) => sum + person.scheduledOvertime, 0) * 10) / 10,
-      night: worked.reduce((sum, person) => sum + person.nightDays, 0),
-      scheduledNight: worked.reduce((sum, person) => sum + person.scheduledNightDays, 0),
-      missing: worked.reduce((sum, person) => sum + person.missingJobs, 0),
-      pay: worked.reduce((sum, person) => sum + (person.pay ?? 0), 0),
-      scheduledPay: worked.reduce((sum, person) => sum + (person.scheduledPay ?? 0), 0),
-      unsetWage: worked.filter((person) => person.dailyWage == null).length,
+      people: active.length,
+      days: active.reduce((sum, person) => sum + person.dayCount, 0),
+      scheduledDays: active.reduce((sum, person) => sum + person.scheduledDays, 0),
+      hours: Math.round(active.reduce((sum, person) => sum + person.hours, 0) * 10) / 10,
+      scheduledHours: Math.round(active.reduce((sum, person) => sum + person.scheduledHours, 0) * 10) / 10,
+      overtime: Math.round(active.reduce((sum, person) => sum + person.overtime, 0) * 10) / 10,
+      scheduledOvertime: Math.round(active.reduce((sum, person) => sum + person.scheduledOvertime, 0) * 10) / 10,
+      night: active.reduce((sum, person) => sum + person.nightWorked, 0),
+      scheduledNight: active.reduce((sum, person) => sum + person.nightScheduled, 0),
+      day: active.reduce((sum, person) => sum + person.dayWorked, 0),
+      scheduledDay: active.reduce((sum, person) => sum + person.dayScheduled, 0),
+      overtimeWorked: Math.round(active.reduce((sum, person) => sum + person.overtimeWorked, 0) * 10) / 10,
+      dayPay: active.reduce((sum, person) => sum + (person.dayPay ?? 0), 0),
+      nightPay: active.reduce((sum, person) => sum + (person.nightPay ?? 0), 0),
+      overtimePay: active.reduce((sum, person) => sum + (person.overtimePay ?? 0), 0),
+      pay: active.reduce((sum, person) => sum + (person.pay ?? 0), 0),
+      scheduledPay: active.reduce((sum, person) => sum + (person.scheduledPay ?? 0), 0),
+      unsetWage: active.filter((person) => person.dailyWage == null).length,
     }),
-    [worked]
+    [active]
   );
 
-  const th = 'border border-slate-500 px-3 py-2 font-extrabold whitespace-nowrap text-sm';
-  const td = 'border border-slate-300 px-3 py-2.5 whitespace-nowrap';
+  const payKnown = totals.people === 0 || totals.unsetWage !== totals.people;
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col md:flex-row">
@@ -169,9 +192,7 @@ export default function AttendanceClient() {
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">出勤・給与</h1>
-            <p className="text-sm text-slate-600 mt-1">
-              自社オペレーターの給与月度です。20日締め（前月21日〜当月20日）で集計します。今日までの日を出勤、明日以降を予定として、出勤合計の内数で出します。給与は、従業員ごとの日給に今日までの出勤日数を掛けた額です。予定の日は給与に入れず、予定分として別に出します。日給が空の山科重機工業の従業員は2万円です。同じ日に配車が複数あっても1日分で、残業では割り増しません。キャンセルと庸車は除きます。
-            </p>
+            <p className="mt-1 text-sm text-slate-600">20日締め。今日までの出勤が給与で、明日以降は予定として分けています。</p>
             {wageColumnMissing && (
               <p className="mt-1 text-sm font-bold text-amber-800">
                 従業員ごとの日給を保存するには、Supabaseで supabase/operator_daily_wage.sql を実行してください。それまでは山科重機工業の日給2万円で計算します。
@@ -183,7 +204,7 @@ export default function AttendanceClient() {
               </p>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} className="h-14 w-14 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black">
               ◀
             </button>
@@ -191,7 +212,7 @@ export default function AttendanceClient() {
               type="month"
               value={month}
               onChange={(event) => event.target.value && setMonth(event.target.value)}
-              className="h-14 min-w-44 rounded-2xl border-2 border-slate-400 bg-white px-4 text-xl font-black text-black"
+              className="h-14 w-72 rounded-2xl border-2 border-slate-400 bg-white px-4 text-xl font-black text-black"
             />
             <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} className="h-14 w-14 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black">
               ▶
@@ -201,163 +222,185 @@ export default function AttendanceClient() {
 
         {error && <p className="mb-3 text-sm font-bold text-rose-700">{error}</p>}
 
-        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
-          {[
-            { label: '出勤した従業員', value: `${totals.people}人`, sub: `マスタ ${operators.length}人` },
-            { label: '出勤合計', value: `${totals.days}日`, sub: totals.scheduledDays ? `内予定 ${totals.scheduledDays}日` : '予定はありません' },
-            {
-              label: '給与',
-              value: totals.people > 0 && totals.unsetWage === totals.people ? '未設定' : money(totals.pay),
-              sub: [totals.scheduledPay ? `予定分 ${money(totals.scheduledPay)}` : '今日までの出勤 × 日給', totals.unsetWage ? `単価未設定 ${totals.unsetWage}人` : ''].filter(Boolean).join('　'),
-            },
-            { label: '実働時間', value: hoursOf(totals.hours), sub: totals.scheduledHours ? `内予定 ${hoursOf(totals.scheduledHours)}` : '' },
-            { label: '残業', value: hoursOf(totals.overtime), sub: totals.scheduledOvertime ? `内予定 ${hoursOf(totals.scheduledOvertime)}` : '1日8時間を超えた分' },
-            { label: '夜勤', value: `${totals.night}日`, sub: [totals.scheduledNight ? `内予定 ${totals.scheduledNight}日` : '', totals.missing ? `時間未入力 ${totals.missing}件` : ''].filter(Boolean).join('　') },
-          ].map((card) => (
-            <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-sm font-extrabold text-slate-600">{card.label}</div>
-              <div className="mt-1 text-2xl font-black text-black">{card.value}</div>
-              {card.sub && <div className="text-xs font-bold text-slate-600">{card.sub}</div>}
-            </div>
-          ))}
-        </div>
+        <p className="mb-2 text-sm font-bold text-slate-600">
+          給与合計 <span className="text-xl font-black text-black">{payKnown ? money(totals.pay) : '未設定'}</span>
+          <span className="ml-2">{totals.people}人</span>
+          {totals.scheduledPay > 0 && (
+            <span className="ml-3">
+              <span className="text-slate-500">予定 </span>
+              <span className="text-[#1a4f86]">{money(totals.scheduledPay)}</span>
+              <span className="text-slate-500"> は含みません</span>
+            </span>
+          )}
+          {totals.unsetWage > 0 && <span className="ml-3 text-amber-800">日給未設定 {totals.unsetWage}人</span>}
+        </p>
+        <p className="mb-2 text-sm font-bold text-slate-500">日勤と夜勤は1日につき日給。残業は日給÷8時間×超えた時間。</p>
 
         {loading && <p className="mb-3 text-sm font-bold text-slate-600">集計しています...</p>}
 
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[980px] border-collapse text-base">
-              <thead>
-                <tr className="bg-slate-800 text-left text-white">
-                  <th className={th}>従業員</th>
-                  <th className={`${th} text-right`}>日給</th>
-                  <th className={`${th} text-right`}>出勤合計</th>
-                  <th className={`${th} text-right`}>給与</th>
-                  <th className={`${th} text-right`}>実働</th>
-                  <th className={`${th} text-right`}>所定内</th>
-                  <th className={`${th} text-right`}>残業</th>
-                  <th className={`${th} text-right`}>夜勤</th>
-                  <th className={`${th} text-right`}>配車</th>
-                </tr>
-              </thead>
-              <tbody>
-                {people.map((person) => {
-                  const isOpen = open === person.key;
-                  return (
-                    <React.Fragment key={person.key}>
-                      <tr onClick={() => setOpen(isOpen ? null : person.key)} className="cursor-pointer border-t border-slate-200 hover:bg-teal-50">
-                        <td className={`${td} font-black`}>
-                          {isOpen ? '▼' : '▶'} {person.name}
-                          {person.code && <span className="ml-2 text-xs font-bold text-slate-500">{person.code}</span>}
-                          {!person.registered && <span className="ml-2 text-xs font-bold text-rose-700">マスタ未登録</span>}
-                          {person.dayCount === 0 && <span className="ml-2 text-xs font-bold text-slate-500">出勤なし</span>}
-                        </td>
-                        <td className={`${td} text-right font-black`}>{person.dailyWage == null ? '未設定' : money(person.dailyWage)}</td>
-                        <td className={`${td} text-right font-black`}>
-                          <WithPlanned total={`${person.dayCount}日`} planned={person.scheduledDays ? `${person.scheduledDays}日` : undefined} />
-                        </td>
-                        <td className={`${td} text-right font-black`}>
-                          <PayAmount pay={person.pay} planned={person.scheduledPay} workedDays={person.workedDays} />
-                        </td>
-                        <td className={`${td} text-right font-bold`}>
-                          <WithPlanned total={hoursOf(person.hours)} planned={person.scheduledHours ? hoursOf(person.scheduledHours) : undefined} />
-                        </td>
-                        <td className={`${td} text-right font-bold`}>{hoursOf(person.regular)}</td>
-                        <td className={`${td} text-right font-bold`}>
-                          {person.overtime ? (
-                            <WithPlanned total={hoursOf(person.overtime)} planned={person.scheduledOvertime ? hoursOf(person.scheduledOvertime) : undefined} />
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className={`${td} text-right font-bold`}>
-                          {person.nightDays ? (
-                            <WithPlanned total={`${person.nightDays}日`} planned={person.scheduledNightDays ? `${person.scheduledNightDays}日` : undefined} />
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className={`${td} text-right font-bold`}>
-                          {person.jobCount}
-                          {person.missingJobs > 0 && <span className="ml-1 text-xs text-amber-800">時間未入力{person.missingJobs}</span>}
-                        </td>
-                      </tr>
-                      {isOpen &&
-                        person.days.map((day) => (
-                          <tr key={`${person.key}-${day.date}`} className={`text-sm ${day.scheduled ? 'bg-sky-50' : 'bg-slate-50'}`}>
-                            <td className="border border-slate-300 py-2 pl-8 pr-3">
-                              <div className="font-bold">
-                                {formatJapaneseMonthDay(day.date)}（{getWeekday(day.date)}）
-                                {day.scheduled && <span className="ml-2 text-xs font-black text-sky-800">予定</span>}
-                                {day.night && <span className="ml-2 text-xs font-black text-indigo-800">夜勤</span>}
-                              </div>
-                              {day.jobs.map((job) => (
-                                <div key={job.id} className="text-xs font-bold text-slate-600">
-                                  {job.site || '現場未入力'}
-                                  {job.customer ? `　${job.customer}` : ''}
-                                  {job.model ? `　${job.model}` : ''}
-                                  {`　${job.shift}`}
-                                  {(job.start || job.end) && `　${job.start || '—'}〜${job.end || '—'}`}
-                                  {job.hours == null ? '　時間未入力' : `　${hoursOf(job.hours)}`}
-                                </div>
-                              ))}
-                            </td>
-                            <td className="border border-slate-300" />
-                            <td className="border border-slate-300" />
-                            <td className={`${td} text-right font-bold ${day.scheduled ? 'text-sky-800' : ''}`}>
-                              {person.dailyWage == null ? '—' : day.scheduled ? `予定 ${money(person.dailyWage)}` : money(person.dailyWage)}
-                            </td>
-                            <td className={`${td} text-right font-bold`}>{hoursOf(day.hours)}</td>
-                            <td className={`${td} text-right font-bold`}>{hoursOf(day.regular)}</td>
-                            <td className={`${td} text-right font-bold`}>{day.overtime ? hoursOf(day.overtime) : '—'}</td>
-                            <td className={`${td} text-right font-bold`}>{day.night ? '夜' : '昼'}</td>
-                            <td className={`${td} text-right font-bold`}>{day.jobs.length}</td>
-                          </tr>
-                        ))}
-                      {isOpen && person.days.length === 0 && (
-                        <tr className="bg-slate-50 text-sm">
-                          <td colSpan={9} className="border border-slate-300 px-8 py-3 font-bold text-slate-600">
+          <table className="w-full min-w-[880px] table-fixed border-collapse text-base">
+            <colgroup>
+              <col className="w-[20%]" />
+              <col className="w-[12%]" />
+              <col className="w-[17%]" />
+              <col className="w-[17%]" />
+              <col className="w-[17%]" />
+              <col className="w-[17%]" />
+            </colgroup>
+            <thead className="text-left text-white">
+              <tr>
+                <th className="bg-slate-900 px-3 py-3 text-base font-extrabold">従業員</th>
+                <th className="bg-slate-900 px-3 py-3 text-right text-base font-extrabold">日給</th>
+                <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">日勤</th>
+                <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">夜勤</th>
+                <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">残業</th>
+                <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">合計</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ...active.flatMap((person) => {
+                const isOpen = open === person.key;
+                const wage = person.dailyWage;
+                const summary = (
+                  <tr key={person.key} onClick={() => setOpen(isOpen ? null : person.key)} className="group cursor-pointer border-t border-slate-200">
+                    <td className="bg-white px-3 py-3 text-base font-black text-black group-hover:bg-slate-50">
+                      {isOpen ? '▼' : '▶'} {person.name}
+                      {!person.registered && <span className="ml-2 text-sm font-bold text-rose-700">マスタ未登録</span>}
+                    </td>
+                    <td className="border-l border-slate-200 bg-white px-3 py-3 text-right text-lg font-black whitespace-nowrap text-[#1a4f86] group-hover:bg-slate-50">
+                      {wage == null ? '未設定' : money(wage)}
+                    </td>
+                    <PayCell
+                      tone="day"
+                      count={`${person.dayWorked}日`}
+                      amount={person.dayPay}
+                      plannedCount={person.dayScheduled ? `${person.dayScheduled}日` : undefined}
+                      plannedAmount={person.dayScheduled && wage != null ? wage * person.dayScheduled : undefined}
+                    />
+                    <PayCell
+                      tone="night"
+                      count={`${person.nightWorked}日`}
+                      amount={person.nightPay}
+                      plannedCount={person.nightScheduled ? `${person.nightScheduled}日` : undefined}
+                      plannedAmount={person.nightScheduled && wage != null ? wage * person.nightScheduled : undefined}
+                    />
+                    <PayCell
+                      tone="overtime"
+                      count={person.overtimeWorked ? hoursOf(person.overtimeWorked) : '0h'}
+                      amount={person.overtimePay}
+                      plannedCount={person.scheduledOvertime ? hoursOf(person.scheduledOvertime) : undefined}
+                      plannedAmount={person.scheduledOvertime ? overtimeAmount(wage, person.scheduledOvertime) : undefined}
+                    />
+                    <PayCell tone="total" count="" amount={person.pay} plannedAmount={person.scheduledPay || undefined} />
+                  </tr>
+                );
+                if (!isOpen) return [summary];
+                const details =
+                  person.days.length === 0
+                    ? [
+                        <tr key={`${person.key}-empty`} className="border-t border-slate-100 bg-slate-50">
+                          <td colSpan={6} className="px-3 py-2 pl-8 text-xs font-bold text-slate-600">
                             この月の配車はありません。
                           </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-                {!loading && companyName != null && people.length === 0 && (
-                  <tr>
-                    <td colSpan={9} className="border border-slate-300 px-4 py-6 text-sm font-bold text-slate-600">
-                      オペレーターマスタがまだありません。マスタ台帳で自社の従業員を登録すると、ここに出ます。
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-              {worked.length > 0 && (
-                <tfoot>
-                  <tr className="border-t-4 border-slate-800 bg-slate-50 font-black">
-                    <td className={td}>合計</td>
-                    <td className={td} />
-                    <td className={`${td} text-right`}>
-                      <WithPlanned total={`${totals.days}日`} planned={totals.scheduledDays ? `${totals.scheduledDays}日` : undefined} />
-                    </td>
-                    <td className={`${td} text-right`}>
-                      <PayAmount pay={totals.unsetWage === worked.length ? null : totals.pay} planned={totals.scheduledPay} />
-                    </td>
-                    <td className={`${td} text-right`}>
-                      <WithPlanned total={hoursOf(totals.hours)} planned={totals.scheduledHours ? hoursOf(totals.scheduledHours) : undefined} />
-                    </td>
-                    <td className={`${td} text-right`}>{hoursOf(Math.round(worked.reduce((sum, person) => sum + person.regular, 0) * 10) / 10)}</td>
-                    <td className={`${td} text-right`}>
-                      <WithPlanned total={hoursOf(totals.overtime)} planned={totals.scheduledOvertime ? hoursOf(totals.scheduledOvertime) : undefined} />
-                    </td>
-                    <td className={`${td} text-right`}>
-                      <WithPlanned total={`${totals.night}日`} planned={totals.scheduledNight ? `${totals.scheduledNight}日` : undefined} />
-                    </td>
-                    <td className={`${td} text-right`}>{worked.reduce((sum, person) => sum + person.jobCount, 0)}</td>
-                  </tr>
-                </tfoot>
-              )}
-            </table>
+                        </tr>,
+                      ]
+                    : person.days.map((day) => {
+                        const overtimePay = overtimeAmount(wage, day.overtime);
+                        const dayPay = wage == null ? null : wage + (overtimePay ?? 0);
+                        return (
+                          <tr key={`${person.key}-${day.date}`} className="border-t border-slate-100 bg-slate-50 text-base">
+                            <td colSpan={6} className="min-w-0 px-4 py-2">
+                              <div className="grid min-w-0 gap-y-1">
+                                {day.jobs.map((job, index) => (
+                                  <div
+                                    key={job.id}
+                                    className="grid min-w-0 grid-cols-[8.5rem_3rem_2.5rem_minmax(0,1.1fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_8rem_6rem] items-baseline gap-x-3"
+                                  >
+                                    <span className="font-black text-black">
+                                      {index === 0 ? `${formatJapaneseMonthDay(day.date)}（${getWeekday(day.date)}）` : ''}
+                                    </span>
+                                    <span className="text-sm font-black text-[#1a4f86]">{index === 0 ? (day.night ? '夜勤' : '日勤') : ''}</span>
+                                    <span className="text-sm font-bold text-slate-600">{index === 0 && day.scheduled ? '予定' : ''}</span>
+                                    <span className="min-w-0 font-bold break-words text-slate-950">{job.site || '現場未入力'}</span>
+                                    <span className="min-w-0 font-bold break-words text-slate-950">{job.customer || '—'}</span>
+                                    <span className="min-w-0 font-black break-words text-black">{job.model || '—'}</span>
+                                    <span className="text-sm font-bold text-slate-800">
+                                      {job.shift}
+                                      {job.start || job.end ? `　${job.start || '—'}〜${job.end || '—'}` : ''}
+                                      {job.hours == null ? '　時間未入力' : `　${hoursOf(job.hours)}`}
+                                    </span>
+                                    {index === 0 ? (
+                                      <div className="text-right">
+                                        <div className="text-lg font-black text-[#1a4f86]">{dayPay == null ? '—' : money(dayPay)}</div>
+                                        {day.overtime > 0 && (
+                                          <div className="text-sm">
+                                            <span className="font-black text-black">残業 {hoursOf(day.overtime)}</span>
+                                            {overtimePay != null && <span className="ml-2 font-black text-[#1a4f86]">{money(overtimePay)}</span>}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span />
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      });
+                return [summary, ...details];
+              }),
+              !loading && companyName != null && people.length === 0 ? (
+                <tr key="empty">
+                  <td colSpan={6} className="px-3 py-6 text-sm font-bold text-slate-600">
+                    オペレーターマスタがまだありません。マスタ台帳で自社の従業員を登録すると、ここに出ます。
+                  </td>
+                </tr>
+              ) : null,
+              idle.length > 0 ? (
+                <tr key="idle" className="border-t border-slate-200">
+                  <td colSpan={6} className="px-3 py-2">
+                    <button type="button" onClick={() => setShowIdle((current) => !current)} className="text-left text-sm font-bold text-slate-600">
+                      {showIdle ? '▼' : '▶'} 出勤なし {idle.length}人
+                      {showIdle && <span className="ml-2 font-black text-slate-800">{idle.map((person) => person.name).join('、')}</span>}
+                    </button>
+                  </td>
+                </tr>
+              ) : null,
+              ]}
+            </tbody>
+            {active.length > 0 && (
+              <tfoot>
+                <tr className="border-t-2 border-slate-900 font-black">
+                  <td className="bg-slate-50 px-3 py-3 text-base">合計</td>
+                  <td className="bg-slate-50 px-3 py-3" />
+                  <PayCell
+                    tone="day"
+                    count={`${totals.day}日`}
+                    amount={totals.dayPay}
+                    plannedCount={totals.scheduledDay ? `${totals.scheduledDay}日` : undefined}
+                  />
+                  <PayCell
+                    tone="night"
+                    count={`${totals.night}日`}
+                    amount={totals.nightPay}
+                    plannedCount={totals.scheduledNight ? `${totals.scheduledNight}日` : undefined}
+                  />
+                  <PayCell
+                    tone="overtime"
+                    count={hoursOf(totals.overtimeWorked)}
+                    amount={totals.overtimePay}
+                    plannedCount={totals.scheduledOvertime ? hoursOf(totals.scheduledOvertime) : undefined}
+                  />
+                  <PayCell tone="total" count="" amount={payKnown ? totals.pay : null} plannedAmount={totals.scheduledPay || undefined} />
+                </tr>
+              </tfoot>
+            )}
+          </table>
           </div>
         </section>
       </main>

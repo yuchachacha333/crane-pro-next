@@ -1,6 +1,6 @@
-import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileText, MapPin, Receipt } from 'lucide-react';
+import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileText, MapPin, Receipt, ScrollText } from 'lucide-react';
 
-type NavKey = 'board' | 'billing' | 'sales' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
+type NavKey = 'board' | 'quotes' | 'billing' | 'sales' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
 
 // スマホ: 上の横並びバー / iPad(md〜xl): 細いアイコンだけの縦レール / PC(xl〜): 文字つきサイドバー
 const itemClass =
@@ -8,6 +8,7 @@ const itemClass =
 
 const ITEMS: { key: NavKey; href: string; label: string; Icon: typeof Calendar }[] = [
   { key: 'board', href: '/', label: '配車管理', Icon: Calendar },
+  { key: 'quotes', href: '/quotes', label: '見積を作成', Icon: ScrollText },
   { key: 'find', href: '/find-crane', label: 'クレーンを探す', Icon: MapPin },
   { key: 'billing', href: '/billing', label: '請求・締め集計', Icon: Receipt },
   { key: 'sales', href: '/sales', label: '売上集計', Icon: BarChart3 },
