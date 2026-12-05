@@ -44,7 +44,7 @@ type Job = {
   shift_type?: string | null;
 };
 
-type ExtraRow = { name: string; quantity: number; unit: string; unit_price: number; amount: number };
+type ExtraRow = { id?: string; name: string; quantity: number; unit: string; unit_price: number; amount: number };
 type BillJob = Job & { amount: number; missing: boolean; base: number | null; extraLines: ExtraRow[]; extraTotal: number };
 type SiteGroup = { name: string; jobCode: string; amount: number; jobs: BillJob[] };
 type Group = {
@@ -146,6 +146,10 @@ export default function BillingClient() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const pdfLock = useRef(false);
+  // 請求書を出した記録（印刷・送付）。キーは「得意先コード|工事キー」
+  const [issues, setIssues] = useState<Record<string, { print?: string; mail?: string }>>({});
+  const [onlyOpen, setOnlyOpen] = useState(false);
+  const issueTarget = useRef<{ code: string; jobKey: string } | null>(null);
 
   // 訂正処理から戻ってきた時は、同じ基準日・締め・得意先ページを開く
   useEffect(() => {
@@ -291,7 +295,7 @@ export default function BillingClient() {
           const slice = ids.slice(index, index + 100);
           const extraRes = await supabase
             .from('dispatch_extras')
-            .select('dispatch_id, item_name, quantity, unit, unit_price, amount, sort_order')
+            .select('id, dispatch_id, item_name, quantity, unit, unit_price, amount, sort_order')
             .in('dispatch_id', slice)
             .order('sort_order', { ascending: true });
           for (const line of extraRes.data ?? []) {
@@ -301,6 +305,7 @@ export default function BillingClient() {
             const amount = line.amount != null ? Number(line.amount) : quantity * unitPrice;
             if (!amount && !line.item_name) continue;
             (extraMap[id] ??= []).push({
+              id: line.id ? String(line.id) : undefined,
               name: String(line.item_name || '付帯'),
               quantity,
               unit: String(line.unit || ''),
@@ -408,6 +413,73 @@ export default function BillingClient() {
   const total = groups.reduce((sum, group) => sum + group.amount, 0);
   const selected = detail ? groups.find((group) => group.code === detail.code) : undefined;
 
+  function toNumber(raw: string): number | null | undefined {
+    const text = raw.trim().replace(/,/g, '');
+    if (text === '') return null;
+    const value = Number(text);
+    return Number.isFinite(value) ? value : undefined;
+  }
+
+  // 請求明細の売上単価をその場で直す（配車の詳細と同じ項目に保存）
+  async function saveUnitPrice(job: BillJob, raw: string) {
+    const value = toNumber(raw);
+    if (value === undefined) return;
+    if (value === job.base || (value === null && job.base == null)) return;
+    const total = (value ?? 0) + job.extraTotal;
+    const { error: saveError } = await supabase
+      .from('dispatches')
+      .update({ unit_price: value, total_sales_amount: total > 0 ? total : value })
+      .eq('id', job.id)
+      .eq('company_id', companyId);
+    if (saveError) {
+      setError(saveError.message);
+      return;
+    }
+    setError('');
+    setNotice('売上単価を保存しました');
+    setJobs((current) =>
+      current.map((item) => (item.id === job.id ? { ...item, unit_price: value, total_sales_amount: total > 0 ? total : value } : item))
+    );
+  }
+
+  // 付帯の数量・単価をその場で直す
+  async function saveExtraLine(job: BillJob, index: number, patch: { quantity?: number; unit_price?: number }) {
+    const line = job.extraLines[index];
+    if (!line?.id) {
+      setError('この付帯は、訂正処理から直してください');
+      return;
+    }
+    const quantity = patch.quantity ?? line.quantity;
+    const unitPrice = patch.unit_price ?? line.unit_price;
+    if (quantity === line.quantity && unitPrice === line.unit_price) return;
+    const amount = quantity * unitPrice;
+    const { error: lineError } = await supabase
+      .from('dispatch_extras')
+      .update({ quantity, unit_price: unitPrice, amount })
+      .eq('id', line.id)
+      .eq('company_id', companyId);
+    if (lineError) {
+      setError(lineError.message);
+      return;
+    }
+    const nextLines = job.extraLines.map((item, i) => (i === index ? { ...item, quantity, unit_price: unitPrice, amount } : item));
+    const nextExtraTotal = nextLines.reduce((sum, item) => sum + item.amount, 0);
+    const total = (job.base ?? 0) + nextExtraTotal;
+    const totalRes = await supabase
+      .from('dispatches')
+      .update({ total_sales_amount: total > 0 ? total : null })
+      .eq('id', job.id)
+      .eq('company_id', companyId);
+    if (totalRes.error) {
+      setError(totalRes.error.message);
+      return;
+    }
+    setError('');
+    setNotice('付帯を保存しました');
+    setExtras((current) => ({ ...current, [job.id]: nextLines }));
+    setJobs((current) => current.map((item) => (item.id === job.id ? { ...item, total_sales_amount: total > 0 ? total : null } : item)));
+  }
+
   function amountLabel(group: { amount: number; missing: number }) {
     const text = group.missing && !group.amount ? '単価未入力' : money(group.amount);
     return group.missing && group.amount ? `${text}（未入力 ${group.missing}件）` : text;
@@ -445,7 +517,83 @@ export default function BillingClient() {
     }
   }
 
+  // 出した記録を読む・残す
+  const issueKey = (code: string, jobKey: string) => `${code}|${jobKey}`;
+  const siteJobKey = (site: SiteGroup) => site.jobCode || `name:${site.name}`;
+
+  useEffect(() => {
+    if (!companyId || !period || !close) return;
+    let cancelled = false;
+    supabase
+      .from('invoice_issues')
+      .select('customer_code, job_key, kind, issued_at')
+      .eq('company_id', companyId)
+      .eq('period_start', period.start)
+      .eq('close_key', close)
+      .then(({ data, error: issueError }) => {
+        if (cancelled) return;
+        const next: Record<string, { print?: string; mail?: string }> = {};
+        if (!issueError) {
+          for (const row of data ?? []) {
+            const key = issueKey(String(row.customer_code || ''), String(row.job_key || ''));
+            const entry = (next[key] ??= {});
+            if (row.kind === 'print' || row.kind === 'mail') entry[row.kind as 'print' | 'mail'] = String(row.issued_at || '');
+          }
+        }
+        setIssues(next);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId, period?.start, close]);
+
+  async function markIssued(kind: 'print' | 'mail') {
+    const target = issueTarget.current;
+    if (!target || !period || !companyId) return;
+    const now = new Date().toISOString();
+    const key = issueKey(target.code, target.jobKey);
+    setIssues((current) => ({ ...current, [key]: { ...current[key], [kind]: now } }));
+    const { error: markError } = await supabase.from('invoice_issues').upsert(
+      {
+        company_id: companyId,
+        period_start: period.start,
+        close_key: close,
+        customer_code: target.code,
+        job_key: target.jobKey,
+        kind,
+        issued_at: now,
+      },
+      { onConflict: 'company_id,period_start,close_key,customer_code,job_key,kind' }
+    );
+    if (markError) setError(`出した記録を保存できませんでした: ${markError.message}`);
+  }
+
+  const issuedOn = (value?: string) => {
+    const date = value ? new Date(value) : null;
+    return date && !Number.isNaN(date.getTime()) ? `${date.getMonth() + 1}/${date.getDate()}` : '';
+  };
+  const isIssued = (code: string, jobKey: string) => {
+    const entry = issues[issueKey(code, jobKey)];
+    return Boolean(entry?.print || entry?.mail);
+  };
+  function issueBadge(code: string, jobKey: string) {
+    const entry = issues[issueKey(code, jobKey)];
+    if (!entry?.print && !entry?.mail) return null;
+    return (
+      <span className="inline-flex flex-wrap gap-1">
+        {entry.print ? (
+          <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-[11px] font-black text-slate-800">印刷済み {issuedOn(entry.print)}</span>
+        ) : null}
+        {entry.mail ? (
+          <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[11px] font-black text-sky-900">送付済み {issuedOn(entry.mail)}</span>
+        ) : null}
+      </span>
+    );
+  }
+
   async function printTemplate(group: Group) {
+    issueTarget.current = { code: group.code, jobKey: '' };
     if (!period || pdfLock.current) return;
     pdfLock.current = true;
     setPdfMode('print');
@@ -466,6 +614,7 @@ export default function BillingClient() {
   }
 
   async function mailTemplate(group: Group) {
+    issueTarget.current = { code: group.code, jobKey: '' };
     if (!period || pdfLock.current) return;
     const popup = window.open('about:blank', '_blank');
     pdfLock.current = true;
@@ -500,6 +649,7 @@ export default function BillingClient() {
   }
 
   function openInvoice(group: Group) {
+    issueTarget.current = { code: group.code, jobKey: '' };
     const party = customers.find((customer) => customer.code === group.code);
     const lines: InvoiceLine[] = group.jobs.flatMap((job) => {
       const parts = String(job.work_date || '').match(/^\d{4}-(\d{2})-(\d{2})/);
@@ -570,6 +720,7 @@ export default function BillingClient() {
   }
 
   function openSumitomo(group: Group, site: SiteGroup, index: number) {
+    issueTarget.current = { code: group.code, jobKey: siteJobKey(site) };
     const party = customers.find((customer) => customer.code === group.code);
     const month = (anchor || '').slice(0, 7).replace('-', '');
     const lines: SumitomoLine[] = site.jobs.flatMap((job) => {
@@ -631,7 +782,20 @@ export default function BillingClient() {
         <td className="px-3 py-3 text-right font-bold">1</td>
         <td className="px-3 py-3 font-bold">{machineUnit(models, job.requested_model)}</td>
         <td className="px-3 py-3 text-right font-bold">{hours}</td>
-        <td className="px-3 py-3 text-right whitespace-nowrap font-bold">{job.base == null ? '未入力' : money(job.base)}</td>
+        <td className="px-2 py-2 text-right">
+          <input
+            key={`${job.id}-${job.base ?? ''}`}
+            inputMode="numeric"
+            defaultValue={job.base ?? ''}
+            placeholder="未入力"
+            aria-label="売上単価"
+            onBlur={(event) => void saveUnitPrice(job, event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur();
+            }}
+            className={`h-10 w-28 rounded-lg border px-2 text-right font-black ${job.base == null ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
+          />
+        </td>
         <td className="px-3 py-3 font-bold">
           <div>{job.site_name || '現場未入力'}</div>
           {job.client_job_code?.trim() ? <div className="text-[11px] font-black text-slate-500">{job.client_job_code}</div> : null}
@@ -654,10 +818,40 @@ export default function BillingClient() {
           <td className="px-3 py-1.5 font-extrabold" colSpan={2}>
             └ 付帯売上　{line.name}
           </td>
-          <td className="px-3 py-1.5 text-right font-bold">{line.quantity}</td>
+          <td className="px-2 py-1 text-right">
+            <input
+              key={`${job.id}-q${index}-${line.quantity}`}
+              inputMode="decimal"
+              defaultValue={line.quantity}
+              aria-label="付帯の数量"
+              onBlur={(event) => {
+                const value = toNumber(event.target.value);
+                if (value != null) void saveExtraLine(job, index, { quantity: value });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              className="h-9 w-16 rounded-lg border border-amber-300 bg-white px-2 text-right font-bold"
+            />
+          </td>
           <td className="px-3 py-1.5 font-bold">{unitOfExtra(line)}</td>
           <td className="px-3 py-1.5" />
-          <td className="px-3 py-1.5 text-right whitespace-nowrap font-bold">{money(line.unit_price)}</td>
+          <td className="px-2 py-1 text-right">
+            <input
+              key={`${job.id}-p${index}-${line.unit_price}`}
+              inputMode="numeric"
+              defaultValue={line.unit_price}
+              aria-label="付帯の単価"
+              onBlur={(event) => {
+                const value = toNumber(event.target.value);
+                if (value != null) void saveExtraLine(job, index, { unit_price: value });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur();
+              }}
+              className="h-9 w-28 rounded-lg border border-amber-300 bg-white px-2 text-right font-bold"
+            />
+          </td>
           <td className="px-3 py-1.5" />
           <td className="px-3 py-1.5 text-right whitespace-nowrap font-bold">{money(line.amount)}</td>
           <td className="sticky right-0 bg-amber-50 px-2" />
@@ -701,10 +895,18 @@ export default function BillingClient() {
         </div>
 
         {period && (
-          <p className="mb-4 text-sm font-extrabold text-slate-700">
-            対象期間 {formatJapaneseMonthDay(period.start)} 〜 {formatJapaneseMonthDay(period.end)}　
-            {groups.length}社　合計 {money(total)}
-          </p>
+          <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <p className="text-sm font-extrabold text-slate-700">
+              対象期間 {formatJapaneseMonthDay(period.start)} 〜 {formatJapaneseMonthDay(period.end)}　
+              {groups.length}社　合計 {money(total)}
+            </p>
+            {!selected && (
+              <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold">
+                <input type="checkbox" checked={onlyOpen} onChange={(event) => setOnlyOpen(event.target.checked)} className="h-4 w-4" />
+                未処理だけ表示
+              </label>
+            )}
+          </div>
         )}
         {error && <p className="mb-4 text-sm font-bold text-rose-700">{error}</p>}
         {notice && <p className="mb-4 text-sm font-bold text-teal-800">{notice}</p>}
@@ -819,30 +1021,111 @@ export default function BillingClient() {
           </section>
         ) : (
           <div className="space-y-3">
-            {groups.map((group) => (
-              <section key={group.code} className="bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-wrap items-center gap-3 px-4 py-3">
-                <button
-                  type="button"
-                  onClick={() => setDetail({ code: group.code, mode: isSumitomoCustomer(group.code) ? 'site' : 'flat' })}
-                  className="h-9 px-3 rounded-lg bg-[#121826] text-white text-sm font-extrabold"
-                >
-                  {isSumitomoCustomer(group.code) ? '工事別の請求' : '請求明細'}
-                </button>
-                <div className="flex-1 min-w-40">
-                  <div className="font-extrabold">{group.name}</div>
-                  {group.address && <div className="text-xs font-bold text-slate-600">{group.address}</div>}
-                  <div className="text-xs font-bold text-slate-500">
-                    {group.jobs.length}件　{amountLabel(group)}
+            {onlyOpen && groups.every((group) => (isSumitomoCustomer(group.code) ? group.sites.every((site) => isIssued(group.code, siteJobKey(site))) : isIssued(group.code, ''))) && groups.length > 0 && (
+              <p className="rounded-2xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600">
+                この締めの請求書は、すべて出し終わっています。
+              </p>
+            )}
+            {groups
+              .filter((group) =>
+                !onlyOpen
+                  ? true
+                  : isSumitomoCustomer(group.code)
+                    ? group.sites.some((site) => !isIssued(group.code, siteJobKey(site)))
+                    : !isIssued(group.code, '')
+              )
+              .map((group) => (
+              <section key={group.code} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1 basis-56">
+                    <div className="flex flex-wrap items-center gap-2 text-lg font-black leading-tight">
+                      {group.name}
+                      {!isSumitomoCustomer(group.code) ? issueBadge(group.code, '') : null}
+                    </div>
+                    {group.address && <div className="mt-0.5 text-xs font-bold text-slate-500">{group.address}</div>}
+                    <div className="mt-1 text-sm font-bold text-slate-600">
+                      {group.jobs.length}件
+                      {isSumitomoCustomer(group.code) ? `　${group.sites.length}工事` : ''}　
+                      <span className="font-black text-slate-900">{amountLabel(group)}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDetail({ code: group.code, mode: isSumitomoCustomer(group.code) ? 'site' : 'flat' })}
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold text-slate-800 hover:bg-slate-50"
+                    >
+                      {isSumitomoCustomer(group.code) ? '工事別の請求明細' : '請求明細'}
+                    </button>
+                    {!isSumitomoCustomer(group.code) && (
+                      <button
+                        type="button"
+                        onClick={() => setDetail({ code: group.code, mode: 'site' })}
+                        className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold text-slate-800 hover:bg-slate-50"
+                      >
+                        現場別請求明細
+                      </button>
+                    )}
+                    {!isSumitomoCustomer(group.code) && invoiceTemplateFor(group.name, group.code) ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={pdfMode !== null}
+                          onClick={() => printTemplate(group)}
+                          className="h-9 rounded-lg bg-slate-900 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+                        >
+                          {pdfMode === 'print' ? '用紙を作成中' : '指定用紙を印刷'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={pdfMode !== null}
+                          onClick={() => mailTemplate(group)}
+                          className="h-9 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+                        >
+                          {pdfMode === 'mail' ? '作成しています' : 'Gmailで開く'}
+                        </button>
+                      </>
+                    ) : !isSumitomoCustomer(group.code) ? (
+                      <button
+                        type="button"
+                        onClick={() => openInvoice(group)}
+                        className="h-9 rounded-lg bg-teal-700 px-4 text-sm font-extrabold text-white"
+                      >
+                        請求書
+                      </button>
+                    ) : null}
                   </div>
                 </div>
-                {!isSumitomoCustomer(group.code) && (
-                  <button
-                    type="button"
-                    onClick={() => setDetail({ code: group.code, mode: 'site' })}
-                    className="h-9 px-3 rounded-lg border border-slate-300 text-sm font-extrabold"
-                  >
-                    現場別請求明細
-                  </button>
+                {isSumitomoCustomer(group.code) && (
+                  <ul className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50">
+                    {group.sites.map((site, index) => {
+                      const done = isIssued(group.code, siteJobKey(site));
+                      if (onlyOpen && done) return null;
+                      return (
+                        <li key={`${site.jobCode}:${site.name}:${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+                          <span
+                            className={`w-28 shrink-0 rounded-md px-2 py-1 text-center text-xs font-black tabular-nums ${site.jobCode ? 'bg-slate-800 text-white' : 'bg-amber-100 text-amber-900'}`}
+                          >
+                            {site.jobCode || 'コード未入力'}
+                          </span>
+                          <span className="min-w-0 flex-1 basis-44 text-sm font-bold text-slate-900">{site.name}</span>
+                          <span className="w-24 shrink-0 text-right text-sm font-black tabular-nums text-slate-900">{money(site.amount)}</span>
+                          {issueBadge(group.code, siteJobKey(site)) ? (
+                            <span className="flex w-full shrink-0 items-center sm:w-44">{issueBadge(group.code, siteJobKey(site))}</span>
+                          ) : (
+                            <span className="hidden w-44 shrink-0 sm:block" />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openSumitomo(group, site, index)}
+                            className={`ml-auto h-9 w-24 shrink-0 rounded-lg text-sm font-extrabold sm:ml-0 ${done ? 'border-2 border-teal-700 bg-white text-teal-800' : 'bg-teal-700 text-white'}`}
+                          >
+                            {done ? '再度出す' : '請求書'}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
               </section>
             ))}
@@ -861,6 +1144,8 @@ export default function BillingClient() {
           title={sheet.title}
           gmail={sheet.gmail}
           onClose={() => setSheet(null)}
+          onPrint={() => void markIssued('print')}
+          onMail={() => void markIssued('mail')}
         />
       )}
       {invoice && (
@@ -869,6 +1154,8 @@ export default function BillingClient() {
           lines={invoice.lines}
           sumitomo={invoice.sumitomo}
           onClose={() => setInvoice(null)}
+          onPrint={() => void markIssued('print')}
+          onShare={() => void markIssued('mail')}
         />
       )}
     </div>

@@ -66,6 +66,8 @@ interface DispatchRecord {
   request_notes?: string;
   invoice_note?: string;
   is_day_off?: boolean;
+  request_sent?: boolean;
+  request_sent_at?: string | null;
   supplier_code: string;
   supplier_name: string;
   is_dispatched: boolean;
@@ -516,8 +518,26 @@ export default function CraneProApp() {
   };
 
   // コピー＆貼り付け
+  const setRequestSent = (id: string, sent: boolean) =>
+    handleUpdateField(id, { request_sent: sent, request_sent_at: sent ? new Date().toISOString() : null });
+
+  const sentCheckbox = (row: DispatchRecord) => (
+    <label
+      className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 cursor-pointer select-none"
+      title={row.request_sent_at ? `送付 ${new Date(row.request_sent_at).toLocaleString('ja-JP')}` : '地図・配車依頼書を相手に送ったらチェック'}
+    >
+      <input
+        type="checkbox"
+        checked={Boolean(row.request_sent)}
+        onChange={(e) => void setRequestSent(row.id, e.target.checked)}
+        className="w-4 h-4 accent-teal-600"
+      />
+      送付済み
+    </label>
+  );
+
   const handleCopyRow = (row: DispatchRecord) => {
-    const { id, created_at, ...rest } = row as any;
+    const { id, created_at, request_sent, request_sent_at, ...rest } = row as any;
     setCopiedRow(rest);
     showToast(`「${row.site_name || row.customer_name || '選択行'}」をコピーしました`);
   };
@@ -1565,6 +1585,7 @@ export default function CraneProApp() {
                               <Copy className="w-3.5 h-3.5" />
                             </button>
                           </div>
+                          <div className="pl-5 pt-1">{sentCheckbox(row)}</div>
                         </td>
 
                         {/* オペレーター（庸車が入っている場合はロック） */}
@@ -1850,7 +1871,8 @@ export default function CraneProApp() {
                         入場 {toHalfwidthTime(row.entry_time) || '未定'}（{row.shift_type || '昼'}）
                       </span>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-2">
+                      {sentCheckbox(row)}
                       <button
                         type="button"
                         onClick={() => setAttachJobId(row.id)}
@@ -2866,6 +2888,14 @@ export default function CraneProApp() {
           address: site.address || '',
         }))}
         onClose={() => setPrintRequest(null)}
+        onShared={() => {
+          if (printRequest.kind === 'request') {
+            const target = printRequest.jobId
+              ? [printRequest.jobId]
+              : dispatches.filter((row) => !row.is_cancelled && row.supplier_name).map((row) => row.id);
+            target.forEach((id) => void setRequestSent(id, true));
+          }
+        }}
       />
     )}
     {attachJobId && companyId && (

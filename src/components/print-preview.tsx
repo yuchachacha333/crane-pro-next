@@ -802,17 +802,18 @@ export async function createSheetFile(title: string) {
   return new File([blob], `${title}.pdf`, { type: 'application/pdf' });
 }
 
-export async function shareSheetPages(title: string, prepared?: File | null) {
+/** 共有画面で実際に送れた場合だけ true（キャンセル・ダウンロードは false） */
+export async function shareSheetPages(title: string, prepared?: File | null): Promise<boolean> {
   const file = prepared || (await createSheetFile(title));
-  if (!file) return;
+  if (!file) return false;
   if (navigator.share) {
     try {
       // Safariには canShare がない版もあるため、share を直接試す。
       await navigator.share({ files: [file], title });
-      return;
+      return true;
     } catch (error) {
       // ユーザー自身が共有画面を閉じた場合は、ダウンロードへ切り替えない。
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (error instanceof DOMException && error.name === 'AbortError') return false;
     }
   }
   const url = URL.createObjectURL(file);
@@ -821,6 +822,7 @@ export async function shareSheetPages(title: string, prepared?: File | null) {
   link.download = file.name;
   link.click();
   URL.revokeObjectURL(url);
+  return false;
 }
 
 /** 画面が狭いとき（スマホ・iPad）は、A4の版面をそのまま縮小して全体を見せる */
@@ -994,12 +996,14 @@ export default function PrintPreview({
   jobs,
   sites,
   onClose,
+  onShared,
 }: {
   kind: PrintKind;
   date: string;
   jobs: PrintJob[];
   sites: SiteHit[];
   onClose: () => void;
+  onShared?: () => void;
 }) {
   const [layout, setLayout] = useState<SheetLayout | null>(null);
   const [error, setError] = useState('');
@@ -1054,7 +1058,13 @@ export default function PrintPreview({
           </button>
           <button
             type="button"
-            onClick={() => shareSheetPages(TITLES[kind], shareFile).catch(() => undefined)}
+            onClick={() =>
+              shareSheetPages(TITLES[kind], shareFile)
+                .then((shared) => {
+                  if (shared) onShared?.();
+                })
+                .catch(() => undefined)
+            }
             className="h-10 px-4 rounded-lg bg-white font-extrabold text-slate-800"
           >
             共有

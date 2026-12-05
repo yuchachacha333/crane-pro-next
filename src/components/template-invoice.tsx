@@ -26,6 +26,8 @@ export default function TemplateInvoice({
   excelPdf,
   gmail,
   onClose,
+  onPrint,
+  onMail,
 }: {
   layouts: SheetLayout[];
   title: string;
@@ -34,6 +36,10 @@ export default function TemplateInvoice({
   /** 指定があるときは、PDFを保存してからGmailを開く */
   gmail?: { href: string; popup: Window | null };
   onClose: () => void;
+  /** 印刷を押したときに呼ぶ（印刷済みの記録用） */
+  onPrint?: () => void;
+  /** Gmailを開いたときに呼ぶ（送付済みの記録用） */
+  onMail?: () => void;
 }) {
   const [made, setMade] = useState<File | null>(null);
   const [message, setMessage] = useState('');
@@ -51,6 +57,7 @@ export default function TemplateInvoice({
       if (gmail) {
         saveFile(pdf);
         if (gmail.popup && !gmail.popup.closed) gmail.popup.location.href = gmail.href;
+        onMail?.();
         setMessage('PDFを保存しました。Gmailで、保存した「' + pdf.name + '」を添付してから送信してください。');
       }
     };
@@ -85,6 +92,7 @@ export default function TemplateInvoice({
   }, [layouts, excelPdf]);
 
   function print() {
+    onPrint?.();
     if (excelUrl) {
       const popup = window.open(excelUrl, 'satsuma-print');
       if (!popup) {

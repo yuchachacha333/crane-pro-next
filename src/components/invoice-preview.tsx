@@ -17,11 +17,17 @@ export default function InvoicePreview({
   lines,
   sumitomo,
   onClose,
+  onPrint,
+  onShare,
 }: {
   customer: InvoiceCustomer;
   lines: InvoiceLine[];
   sumitomo?: { contact: string; quoteNo: string; jobCode: string; lines: SumitomoLine[] };
   onClose: () => void;
+  /** 印刷を押したときに呼ぶ（印刷済みの記録用） */
+  onPrint?: () => void;
+  /** 共有を押したときに呼ぶ（送付済みの記録用） */
+  onShare?: () => void;
 }) {
   const [layout, setLayout] = useState<SheetLayout | null>(null);
   const [note, setNote] = useState('');
@@ -96,14 +102,20 @@ export default function InvoicePreview({
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={() => printSheetPages(shareFile, '請求書')}
+            onClick={() => {
+              onPrint?.();
+              printSheetPages(shareFile, '請求書');
+            }}
             className="h-10 shrink-0 whitespace-nowrap px-3 sm:px-4 rounded-lg bg-teal-500 font-extrabold text-slate-950"
           >
             印刷
           </button>
           <button
             type="button"
-            onClick={() => shareSheetPages('請求書', shareFile).catch(() => undefined)}
+            onClick={() => {
+              onShare?.();
+              shareSheetPages('請求書', shareFile).catch(() => undefined);
+            }}
             className="h-10 shrink-0 whitespace-nowrap px-3 sm:px-4 rounded-lg bg-white font-extrabold text-slate-800"
           >
             共有
