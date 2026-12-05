@@ -147,6 +147,35 @@ const DUPLICATE_FIELDS = [
   { field: 'site_name', label: '現場', clear: { site_name: '', site_code: '', site_address: '' } },
 ] as const;
 
+type DuplicateSource = {
+  id?: string;
+  work_date?: string | null;
+  is_cancelled?: boolean | null;
+  is_day_off?: boolean | null;
+  operator_name?: string | null;
+  supplier_name?: string | null;
+  site_name?: string | null;
+};
+
+function duplicateHits(row: DuplicateSource, others: DuplicateSource[]) {
+  if (row.is_cancelled || row.is_day_off) return [];
+  const hits: { label: string; value: string; clear: (typeof DUPLICATE_FIELDS)[number]['clear'] }[] = [];
+  for (const spec of DUPLICATE_FIELDS) {
+    const value = String(row[spec.field] || '').trim();
+    if (!value) continue;
+    const duplicated = others.some(
+      (item) =>
+        item.id !== row.id &&
+        item.work_date === row.work_date &&
+        !item.is_cancelled &&
+        !item.is_day_off &&
+        String(item[spec.field] || '').trim() === value
+    );
+    if (duplicated) hits.push({ label: spec.label, value, clear: spec.clear });
+  }
+  return hits;
+}
+
 const EXTRA_CATEGORIES = ['付帯', '費用', '回送', '書類', '誘導車', '作業員'];
 function isExtraProduct(row: Record<string, any>) {
   const c1 = String(row.category1 || '');
@@ -473,6 +502,7 @@ export default function CraneProApp() {
   // 同じ日にオペレーター・庸車先・現場が重複したら、入力が落ち着いたところで確認する
   const duplicateTimers = useRef(new Map<string, number>());
   const duplicateAcked = useRef(new Set<string>());
+  const pasteLock = useRef(false);
   const scheduleDuplicateCheck = (id: string) => {
     const timers = duplicateTimers.current;
     const existing = timers.get(id);
@@ -483,25 +513,14 @@ export default function CraneProApp() {
         timers.delete(id);
         const rows = dispatchesRef.current;
         const row = rows.find((item) => item.id === id);
-        if (!row || row.is_cancelled || row.is_day_off) return;
-        for (const { field, label, clear } of DUPLICATE_FIELDS) {
-          const value = String(row[field] || '').trim();
-          if (!value) continue;
-          const key = `${id}:${field}:${value}`;
+        if (!row) return;
+        for (const hit of duplicateHits(row, rows)) {
+          const key = `${id}:${hit.label}:${hit.value}`;
           if (duplicateAcked.current.has(key)) continue;
-          const dup = rows.some(
-            (item) =>
-              item.id !== id &&
-              item.work_date === row.work_date &&
-              !item.is_cancelled &&
-              !item.is_day_off &&
-              String(item[field] || '').trim() === value
-          );
-          if (!dup) continue;
-          if (window.confirm(`${label}「${value}」が重複していますが登録していいですか？`)) {
+          if (window.confirm(`${hit.label}「${hit.value}」が重複していますが登録していいですか？`)) {
             duplicateAcked.current.add(key);
           } else {
-            void handleUpdateField(id, { ...clear });
+            void handleUpdateField(id, { ...hit.clear });
             return;
           }
         }
@@ -598,18 +617,45 @@ export default function CraneProApp() {
       showToast('先にコピーしたい行の「コピー」ボタンを押してください');
       return;
     }
-    const payload = {
-      ...copiedRow,
-      company_id: companyId,
-      work_date: boardDate,
-      received_date: getTodayIso(),
-    };
-    const { data, error } = await supabase.from('dispatches').insert(payload).select().single();
-    if (error) {
-      showToast('貼り付けエラー: ' + error.message);
-    } else if (data) {
-      setDispatches((prev) => [...prev, data]);
-      showToast(`${formatJapaneseMonthDay(boardDate)} に貼り付けました`);
+    if (pasteLock.current) return;
+    pasteLock.current = true;
+    try {
+      const payload = {
+        ...copiedRow,
+        company_id: companyId,
+        work_date: boardDate,
+        received_date: getTodayIso(),
+      };
+      const hits = duplicateHits(
+        {
+          work_date: boardDate,
+          is_cancelled: Boolean(payload.is_cancelled),
+          is_day_off: Boolean(payload.is_day_off),
+          operator_name: payload.operator_name,
+          supplier_name: payload.supplier_name,
+          site_name: payload.site_name,
+        },
+        dispatchesRef.current
+      );
+      for (const hit of hits) {
+        if (window.confirm(`${hit.label}「${hit.value}」が重複していますが登録していいですか？`)) continue;
+        showToast('重複のため、貼り付けをやめました');
+        return;
+      }
+      const { data, error } = await supabase.from('dispatches').insert(payload).select().single();
+      if (error) {
+        showToast('貼り付けエラー: ' + error.message);
+      } else if (data) {
+        setDispatches((prev) => {
+          const next = [...prev, data];
+          dispatchesRef.current = next;
+          return next;
+        });
+        for (const hit of hits) duplicateAcked.current.add(`${data.id}:${hit.label}:${hit.value}`);
+        showToast(`${formatJapaneseMonthDay(boardDate)} に貼り付けました`);
+      }
+    } finally {
+      pasteLock.current = false;
     }
   };
 

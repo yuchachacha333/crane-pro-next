@@ -230,6 +230,14 @@ export default function PayablesClient() {
           };
           drafts[key] = invoiceTotal == null ? '' : String(invoiceTotal);
         }
+        // 以前の画面は請求書の総額に税抜合計を入れていた。税抜合計と一致する値は税込合計に直して見せる。
+        for (const [key, raw] of Object.entries(drafts)) {
+          const amount = asAmount(raw);
+          const totals = totalsOf(nextRows.filter((row) => row.supplierKey === key));
+          if (amount != null && totals.missing === 0 && totals.sum > 0 && amount === Math.round(totals.sum)) {
+            drafts[key] = String(withTax(totals.sum));
+          }
+        }
       }
       checksRef.current = nextChecks;
       setRows(nextRows);
@@ -280,16 +288,16 @@ export default function PayablesClient() {
   const summary = useMemo(() => {
     let confirmed = 0;
     for (const group of groups) {
-      const invoiceTotal = asAmount(invoiceDraft[group.key] ?? '');
-      const stored = checks[group.key];
-      if (stored?.confirmed) confirmed += 1;
+      if (checks[group.key]?.confirmed) confirmed += 1;
     }
+    const net = groups.reduce((total, group) => total + group.sum, 0);
     return {
       suppliers: groups.length,
-      sum: groups.reduce((total, group) => total + group.sum, 0),
+      sum: net,
+      gross: groups.reduce((total, group) => total + withTax(group.sum), 0),
       confirmed,
     };
-  }, [groups, checks, invoiceDraft]);
+  }, [groups, checks]);
 
   async function writeCheck(group: Group, invoiceTotal: number | null, confirmed?: boolean) {
     if (!tableReady) {
@@ -461,7 +469,7 @@ export default function PayablesClient() {
         <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
           {[
             { label: '仕入先', value: `${summary.suppliers}社`, sub: 'この月の庸車' },
-            { label: '入力合計（税込）', value: money(withTax(summary.sum)), sub: '配車の仕入金額＋付帯（税抜×1.1）' },
+            { label: '入力合計（税込）', value: money(summary.gross), sub: `税抜 ${money(summary.sum)} に消費税10%` },
             { label: '確認済み', value: `${summary.confirmed} / ${summary.suppliers}社`, sub: summary.suppliers > 0 && summary.confirmed === summary.suppliers ? 'この月は確認が終わっています' : 'チェックした仕入先' },
           ].map((card) => (
             <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -494,8 +502,9 @@ export default function PayablesClient() {
                       <h2 className="text-lg font-black">{group.name}</h2>
                       <span className={`rounded-lg px-2 py-0.5 text-xs font-black ${statusClass}`}>{status}</span>
                     </div>
+                    <p className="mt-0.5 text-xl font-black tracking-tight text-black">税込総額 {money(withTax(group.sum))}</p>
                     <p className="text-xs font-bold text-slate-600">
-                      {group.rows.length}件　入力合計（税込）{money(withTax(group.sum))}
+                      {group.rows.length}件　税抜 {money(group.sum)}
                       {group.code ? `　コード ${group.code}` : ''}
                     </p>
                   </div>
@@ -664,6 +673,14 @@ export default function PayablesClient() {
                           );
                         })}
                       </tbody>
+                      <tfoot>
+                        <tr className="bg-slate-100">
+                          <td colSpan={7} className="border border-slate-300 px-3 py-2 text-right text-base font-black">
+                            税込総額 {money(withTax(group.sum))}
+                            <span className="ml-2 text-xs font-bold text-slate-600">税抜 {money(group.sum)}</span>
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 )}
