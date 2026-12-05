@@ -447,9 +447,6 @@ export default function PayablesClient() {
     setError('');
   }
 
-  const th = 'border border-slate-500 px-3 py-2 font-extrabold whitespace-nowrap text-sm';
-  const td = 'border border-slate-300 px-3 py-2.5';
-
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col md:flex-row">
       <AppSidebar active="payables" />
@@ -458,7 +455,7 @@ export default function PayablesClient() {
           <div>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">庸車支払の照合</h1>
             <p className="mt-1 max-w-3xl text-sm text-slate-600">
-              月に1回、仕入先から来た請求書の税込総額を入力し、配車に入っている仕入金額（税抜に10%）の合計と見比べて、確認済みにチェックします。残業や高速などの内訳は、届いた請求書を残して管理します。
+              庸車先ごとに、届いた請求書の税込総額と配車の仕入金額を照合します。
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -479,18 +476,19 @@ export default function PayablesClient() {
 
         {error && <p className="mb-3 rounded-xl bg-rose-50 px-4 py-2 text-sm font-bold text-rose-800">{error}</p>}
 
-        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
-          {[
-            { label: '仕入先', value: `${summary.suppliers}社`, sub: 'この月の庸車' },
-            { label: '入力合計（税込）', value: money(summary.gross), sub: `税抜 ${money(summary.sum)} に消費税10%` },
-            { label: '確認済み', value: `${summary.confirmed} / ${summary.suppliers}社`, sub: summary.suppliers > 0 && summary.confirmed === summary.suppliers ? 'この月は確認が終わっています' : 'チェックした仕入先' },
-          ].map((card) => (
-            <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-sm font-extrabold text-slate-600">{card.label}</div>
-              <div className="mt-1 text-2xl font-black text-black">{card.value}</div>
-              <div className="text-xs font-bold text-slate-600">{card.sub}</div>
-            </div>
-          ))}
+        <div className="mb-4 flex flex-wrap items-baseline gap-x-6 gap-y-1 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-600">
+          <span>
+            庸車先 <span className="text-lg font-black text-black">{summary.suppliers}社</span>
+          </span>
+          <span>
+            入力合計（税込） <span className="text-lg font-black text-black">{money(summary.gross)}</span>
+          </span>
+          <span>
+            確認済み{' '}
+            <span className="text-lg font-black text-black">
+              {summary.confirmed} / {summary.suppliers}
+            </span>
+          </span>
         </div>
 
         {loading && <p className="text-sm font-bold text-slate-600">集計しています...</p>}
@@ -507,113 +505,112 @@ export default function PayablesClient() {
             const isOpen = open === group.key;
             const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : invoiceTotal == null ? '総額未入力' : '未確認';
             const statusClass = confirmed ? 'bg-teal-100 text-teal-900' : 'bg-amber-100 text-amber-950';
+            const rail = confirmed ? 'bg-teal-500' : group.missing > 0 ? 'bg-amber-400' : 'bg-slate-300';
             return (
-              <section key={group.key} className={`rounded-2xl border bg-white shadow-sm ${confirmed ? 'border-teal-300' : 'border-slate-200'}`}>
-                <div className="grid grid-cols-2 items-end gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_11rem_8.5rem_10rem]">
-                  <div className="col-span-2 min-w-0 lg:col-span-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-lg font-black">{group.name}</h2>
-                      <span className={`rounded-lg px-2 py-0.5 text-xs font-black ${statusClass}`}>{status}</span>
+              <section key={group.key} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex">
+                  <div className={`w-1.5 shrink-0 ${rail}`} />
+                  <div className="min-w-0 flex-1 px-4 py-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h2 className="truncate text-xl font-black tracking-tight text-slate-950">{group.name}</h2>
+                        <p className="mt-1 text-sm font-bold text-slate-500">
+                          {group.rows.length}件
+                          {group.code ? `　コード ${group.code}` : ''}
+                        </p>
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-black ${statusClass}`}>{status}</span>
                     </div>
-                    <p className="mt-0.5 text-xs font-bold text-slate-600">
-                      {group.rows.length}件
-                      {group.code ? `　コード ${group.code}` : ''}
-                    </p>
+                    <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
+                      <label className="block text-xs font-bold text-slate-600 sm:w-56">
+                        請求書の総額（税込）
+                        <input
+                          inputMode="numeric"
+                          value={draft}
+                          onChange={(event) => setInvoiceDraft((current) => ({ ...current, [group.key]: event.target.value }))}
+                          onBlur={(event) => void saveInvoice(group, event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') event.currentTarget.blur();
+                          }}
+                          placeholder="例: 480000"
+                          className="mt-1 block h-11 w-full rounded-xl border border-slate-300 px-3 text-right text-base font-black text-black"
+                        />
+                      </label>
+                      <label className="flex h-11 items-center justify-center gap-2 rounded-xl border border-teal-700 px-3 text-sm font-black text-teal-900 sm:w-36">
+                        <input
+                          type="checkbox"
+                          checked={confirmed}
+                          onChange={(event) => void saveConfirmed(group, event.target.checked)}
+                          className="h-5 w-5"
+                        />
+                        確認済み
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setOpen(isOpen ? null : group.key)}
+                        className={`h-11 whitespace-nowrap rounded-xl px-3 text-sm font-black sm:w-44 ${
+                          group.missing > 0
+                            ? 'border-2 border-amber-500 bg-amber-300 text-amber-950'
+                            : 'border border-slate-300 bg-white text-slate-900'
+                        }`}
+                      >
+                        {group.missing > 0 ? `未入力 ${group.missing}件を直す` : isOpen ? '明細を閉じる' : '明細'}
+                      </button>
+                    </div>
                   </div>
-                  <label className="block text-xs font-bold text-slate-600">
-                    請求書の総額（税込）
-                    <input
-                      inputMode="numeric"
-                      value={draft}
-                      onChange={(event) => setInvoiceDraft((current) => ({ ...current, [group.key]: event.target.value }))}
-                      onBlur={(event) => void saveInvoice(group, event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') event.currentTarget.blur();
-                      }}
-                      placeholder="例: 480000"
-                      className="mt-1 block h-11 w-full min-w-0 rounded-xl border border-slate-300 px-3 text-right text-base font-black text-black"
-                    />
-                  </label>
-                  <label className="flex h-11 items-center justify-center gap-2 rounded-xl border border-teal-700 px-3 text-sm font-black text-teal-900">
-                    <input
-                      type="checkbox"
-                      checked={confirmed}
-                      onChange={(event) => void saveConfirmed(group, event.target.checked)}
-                      className="h-5 w-5"
-                    />
-                    確認済み
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setOpen(isOpen ? null : group.key)}
-                    className={`h-11 w-full whitespace-nowrap rounded-xl px-3 text-sm font-black ${
-                      group.missing > 0
-                        ? 'border-2 border-amber-500 bg-amber-300 text-amber-950'
-                        : 'border border-slate-300 bg-white text-slate-900'
-                    }`}
-                  >
-                    {group.missing > 0 ? `未入力 ${group.missing}件を直す` : isOpen ? '明細を閉じる' : '明細'}
-                  </button>
                 </div>
                 {isOpen && (
-                  <div className="overflow-x-auto border-t border-slate-200">
-                    <table className="w-full min-w-[760px] border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-slate-800 text-left text-white">
-                          <th className={th}>作業日</th>
-                          <th className={th}>得意先</th>
-                          <th className={th}>現場</th>
-                          <th className={th}>機種</th>
-                          <th className={`${th} text-right`}>基本の仕入金額（税抜）</th>
-                          <th className={`${th} text-right`}>支払額（税込10%）</th>
-                          <th className={th}>配車</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {group.rows.map((row) => {
-                          const back = `/payables?month=${month}`;
-                          const href = `/?job=${encodeURIComponent(row.id)}&date=${row.work_date}&tab=hire&back=${encodeURIComponent(back)}`;
-                          return (
-                          <React.Fragment key={row.id}>
-                            <tr className="bg-white">
-                              <td className={`${td} whitespace-nowrap font-black`}>{formatJapaneseMonthDay(row.work_date)}</td>
-                              <td className={`${td} font-bold`}>{row.customer_name || '—'}</td>
-                              <td className={`${td} font-bold`}>{row.site_name || '現場未入力'}</td>
-                              <td className={`${td} font-bold`}>{row.model || '機種未入力'}</td>
-                              <td className={`${td} text-right`}>
-                                <input
-                                  inputMode="numeric"
-                                  value={row.purchase_amount ?? ''}
-                                  onChange={(event) => {
-                                    const raw = event.target.value;
-                                    if (raw !== '' && asAmount(raw) == null) return;
-                                    const amount = raw === '' ? null : asAmount(raw);
-                                    const next = rowsRef.current.map((item) => (item.id === row.id ? { ...item, purchase_amount: amount } : item));
-                                    rowsRef.current = next;
-                                    setRows(next);
-                                  }}
-                                  onBlur={(event) => void saveAmount(row, event.target.value)}
-                                  onKeyDown={(event) => {
-                                    if (event.key === 'Enter') event.currentTarget.blur();
-                                  }}
-                                  placeholder="未入力"
-                                  className={`h-10 w-32 rounded-lg border px-2 text-right font-black ${row.purchase_amount == null ? 'border-amber-400 bg-amber-50' : 'border-slate-300'}`}
-                                />
-                              </td>
-                              <td className={`${td} whitespace-nowrap text-right font-black`}>
-                                {money(withTax((row.purchase_amount ?? 0) + extraSum(row.extras)))}
-                              </td>
-                              <td className={td}>
-                                <a href={href} className="font-black text-teal-800 underline">
-                                  開く
+                  <div className="border-t border-slate-200 bg-slate-50">
+                    <ul className="divide-y divide-slate-200">
+                      {group.rows.map((row) => {
+                        const back = `/payables?month=${month}`;
+                        const href = `/?job=${encodeURIComponent(row.id)}&date=${row.work_date}&tab=hire&back=${encodeURIComponent(back)}`;
+                        const gross = withTax((row.purchase_amount ?? 0) + extraSum(row.extras));
+                        return (
+                          <li key={row.id} className="px-4 py-3">
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="text-sm font-black text-slate-950">{formatJapaneseMonthDay(row.work_date)}</div>
+                                <div className="mt-0.5 text-sm font-bold text-slate-800">{row.customer_name || '得意先未入力'}</div>
+                                <div className="text-sm font-bold text-slate-500">
+                                  {row.site_name || '現場未入力'}　{row.model || '機種未入力'}
+                                </div>
+                              </div>
+                              <div className="flex items-end gap-3">
+                                <label className="block text-[11px] font-bold text-slate-500">
+                                  仕入（税抜）
+                                  <input
+                                    inputMode="numeric"
+                                    value={row.purchase_amount ?? ''}
+                                    onChange={(event) => {
+                                      const raw = event.target.value;
+                                      if (raw !== '' && asAmount(raw) == null) return;
+                                      const amount = raw === '' ? null : asAmount(raw);
+                                      const next = rowsRef.current.map((item) => (item.id === row.id ? { ...item, purchase_amount: amount } : item));
+                                      rowsRef.current = next;
+                                      setRows(next);
+                                    }}
+                                    onBlur={(event) => void saveAmount(row, event.target.value)}
+                                    onKeyDown={(event) => {
+                                      if (event.key === 'Enter') event.currentTarget.blur();
+                                    }}
+                                    placeholder="未入力"
+                                    className={`mt-1 block h-10 w-32 rounded-lg border px-2 text-right text-base font-black ${row.purchase_amount == null ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
+                                  />
+                                </label>
+                                <div className="pb-1 text-right">
+                                  <div className="text-[11px] font-bold text-slate-500">税込</div>
+                                  <div className="text-base font-black">{money(gross)}</div>
+                                </div>
+                                <a href={href} className="mb-2 font-black text-teal-800 underline">
+                                  配車
                                 </a>
-                              </td>
-                            </tr>
-                            <tr className="bg-slate-50">
-                              <td colSpan={7} className="border border-slate-300 px-3 py-2">
+                              </div>
+                            </div>
+                            <div className="mt-3 rounded-xl border border-slate-200 bg-white px-3 py-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-700">
-                                    支払付帯（残業・鉄板・高速代など）　この配車の支払合計 税込 {money(withTax((row.purchase_amount ?? 0) + extraSum(row.extras)))}（税抜 {money((row.purchase_amount ?? 0) + extraSum(row.extras))}）
+                                    支払付帯（残業・鉄板・高速代など）
                                   </span>
                                   <button
                                     type="button"
@@ -683,21 +680,11 @@ export default function PayablesClient() {
                                     </div>
                                   );
                                 })}
-                              </td>
-                            </tr>
-                          </React.Fragment>
-                          );
-                        })}
-                      </tbody>
-                      <tfoot>
-                        <tr className="bg-slate-100">
-                          <td colSpan={7} className="border border-slate-300 px-3 py-2 text-right text-base font-black">
-                            税込総額 {money(withTax(group.sum))}
-                            <span className="ml-2 text-xs font-bold text-slate-600">税抜 {money(group.sum)}</span>
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   </div>
                 )}
               </section>
