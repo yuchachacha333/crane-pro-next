@@ -239,9 +239,15 @@ export default function SalesClient() {
           ))}
         </div>
 
-        {view === 'supplier' && totals.costMissing > 0 && (
-          <p className="mb-3 rounded-xl bg-amber-50 px-4 py-2 text-sm font-bold text-amber-900">
-            仕入金額が未入力の外注が {totals.costMissing}件あります。配車の「詳細」→「配車・作業指示」で入力すると、ここに支払額が出ます。
+        {view === 'supplier' && (
+          <p className={`mb-3 rounded-xl px-4 py-2 text-sm font-bold ${totals.costMissing > 0 ? 'bg-amber-50 text-amber-900' : 'bg-white text-slate-700'}`}>
+            {totals.costMissing > 0
+              ? `仕入金額が未入力の外注が ${totals.costMissing}件あります。配車の「詳細」→「配車・作業指示・支払」で入力すると、ここに支払額が出ます。`
+              : '外注先ごとの支払額です。'}
+            <a href="/payables" className="ml-1 underline">
+              庸車支払
+            </a>
+            で、月に1回、請求書の総額と照らして確認・訂正できます。
           </p>
         )}
         {loading && <p className="text-sm font-bold text-slate-600">集計しています...</p>}

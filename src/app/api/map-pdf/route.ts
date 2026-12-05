@@ -88,10 +88,24 @@ export async function GET(request: Request) {
 
   const pinX = (width / 2) * scaleX;
   const pinY = (height / 2) * scaleY;
-  pdf.setFillColor(255, 255, 255);
-  pdf.circle(pinX, pinY, 8 * scaleX, 'F');
-  pdf.setFillColor(17, 17, 17);
-  pdf.circle(pinX, pinY, 5 * scaleX, 'F');
+  // 先端が現場の位置を指す、赤塗り・黒縁の下向き矢印
+  const arrow: [number, number][] = [
+    [0, 0],
+    [-10, -16],
+    [-4, -16],
+    [-4, -34],
+    [4, -34],
+    [4, -16],
+    [10, -16],
+  ];
+  const segments = arrow
+    .slice(1)
+    .map((point, i) => [(point[0] - arrow[i][0]) * scaleX, (point[1] - arrow[i][1]) * scaleX]);
+  pdf.setFillColor(225, 29, 72);
+  pdf.setDrawColor(0, 0, 0);
+  pdf.setLineWidth(2 * scaleX);
+  pdf.setLineJoin('round');
+  pdf.lines(segments, pinX, pinY, [1, 1], 'FD', true);
 
   const bytes = pdf.output('arraybuffer');
   return new Response(bytes, {

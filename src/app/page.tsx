@@ -228,7 +228,7 @@ export default function CraneProApp() {
       setBoardDate(date);
       setPendingJob({ id: job, tab: tab === 'hire' || tab === 'operator' ? 'hire' : 'sales' });
       const back = params.get('back') || '';
-      setBackUrl(back.startsWith('/billing') ? back : '');
+      setBackUrl(back.startsWith('/billing') || back.startsWith('/payables') ? back : '');
       return;
     }
     setBoardDate(getTodayIso());
@@ -2181,7 +2181,7 @@ export default function CraneProApp() {
           onClick={() => window.location.assign(backUrl)}
           className="fixed left-2 top-2 z-[200] h-10 rounded-xl bg-teal-700 px-3 text-sm font-black text-white shadow-xl"
         >
-          ← 請求明細へ戻る
+          {backUrl.startsWith('/payables') ? '← 庸車支払へ戻る' : '← 請求明細へ戻る'}
         </button>
       )}
       {selectedJob && (

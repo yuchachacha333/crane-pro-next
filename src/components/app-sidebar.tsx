@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileText, MapPin, Receipt, ScrollText } from 'lucide-react';
+import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileCheck, FileText, MapPin, Receipt, ScrollText } from 'lucide-react';
 
-type NavKey = 'board' | 'quotes' | 'billing' | 'sales' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
+type NavKey = 'board' | 'quotes' | 'billing' | 'sales' | 'payables' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
 
 // スマホ: 上の横並びバー / iPad(md〜xl): 細いアイコンだけの縦レール / PC(xl〜): 文字つきサイドバー
 const itemClass =
@@ -15,6 +15,7 @@ const ITEMS: { key: NavKey; href: string; label: string; Icon: typeof Calendar }
   { key: 'find', href: '/find-crane', label: 'クレーンを探す', Icon: MapPin },
   { key: 'billing', href: '/billing', label: '請求・締め集計', Icon: Receipt },
   { key: 'sales', href: '/sales', label: '売上集計', Icon: BarChart3 },
+  { key: 'payables', href: '/payables', label: '庸車支払', Icon: FileCheck },
   { key: 'attendance', href: '/attendance', label: '出勤・給与', Icon: ClipboardList },
   { key: 'masters', href: '/masters', label: 'マスタ台帳', Icon: Building2 },
   { key: 'alerts', href: '/alerts', label: '期限アラート', Icon: Bell },

@@ -166,10 +166,20 @@ function TileMap({
           }}
         />
       ))}
-      <div
-        className="pointer-events-none absolute rounded-full bg-black"
-        style={{ left: pinLeft - 6, top: pinTop - 6, width: 12, height: 12, boxShadow: '0 0 0 2px #fff' }}
-      />
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none absolute"
+        style={{ left: pinLeft - 12, top: pinTop - 36, width: 24, height: 36 }}
+        viewBox="0 0 24 36"
+      >
+        <polygon
+          points="12,35 2,19 8,19 8,2 16,2 16,19 22,19"
+          fill="#e11d48"
+          stroke="#000"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+      </svg>
       <div className="absolute right-3 top-3 flex flex-col gap-2">
         {[
           { label: '+', delta: 0.5 },
