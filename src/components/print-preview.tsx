@@ -187,7 +187,12 @@ function boardPrintNote(job: PrintJob) {
   return notes;
 }
 
-function formValues(job: PrintJob, sites: SiteHit[], kind?: PrintKind) {
+function customerNameOnForm(job: Pick<PrintJob, 'prime_contractor' | 'customer_name'>) {
+  // 配車依頼書・作業指示書の客先は、元請会社が入っていればそちらを書く
+  return String(job.prime_contractor || '').trim() || job.customer_name || '';
+}
+
+function formValues(job: PrintJob, sites: SiteHit[]) {
   let machine = job.requested_model || '';
   if (!machine && job.assigned_product && job.assigned_product !== '庸車') machine = job.assigned_product;
   return {
@@ -195,11 +200,7 @@ function formValues(job: PrintJob, sites: SiteHit[], kind?: PrintKind) {
     作業日: workLabel(job.work_date),
     入場時間: clockLabel(job.entry_time),
     受付機種: machine,
-    // オペレーター指示書の得意先は、元請会社が入っていればそちらを書く
-    得意先名:
-      kind === 'instruction'
-        ? String(job.prime_contractor || '').trim() || job.customer_name || ''
-        : job.customer_name || '',
+    得意先名: customerNameOnForm(job),
     現場名: job.site_name || '',
     現場住所: siteAddress(job, sites),
     担当者: String(job.contact_name || '').replace(/様$/, '').trim(),
@@ -316,17 +317,15 @@ function FormPage({
   sites = [],
   raw = false,
   clip = false,
-  kind,
 }: {
   layout: SheetLayout;
   job?: PrintJob;
   sites?: SiteHit[];
   raw?: boolean;
   clip?: boolean;
-  kind?: PrintKind;
 }) {
   const scale = Number(layout.scale) || 100;
-  const values = raw || !job ? {} : formValues(job, sites, kind);
+  const values = raw || !job ? {} : formValues(job, sites);
   const today = raw ? '' : createdLabel(getTodayIso());
   const at: Record<number, number> = {};
   layout.rows.forEach((row, index) => {
@@ -1084,7 +1083,7 @@ export default function PrintPreview({
         )}
         {layout &&
           kind !== 'board' &&
-          pages.map((job) => <FormPage key={job.id} layout={layout} job={job} sites={sites} kind={kind} />)}
+          pages.map((job) => <FormPage key={job.id} layout={layout} job={job} sites={sites} />)}
         </FitPages>
       </div>
     </div>
