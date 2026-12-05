@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 import { buildMapPdfFile, downloadMapWord, FRAME_H_MM, FRAME_W_MM, shareFile } from '@/lib/map-word';
 
 type Props = {
@@ -201,6 +201,41 @@ function TileMap({
   );
 }
 
+async function findOverride(address: string): Promise<Point | null> {
+  try {
+    const companyId = await getDefaultCompanyId();
+    const { data, error } = await supabase
+      .from('map_pin_overrides')
+      .select('latitude, longitude')
+      .eq('company_id', companyId)
+      .eq('address', address)
+      .maybeSingle();
+    if (error || !data) return null;
+    const lat = Number(data.latitude);
+    const lng = Number(data.longitude);
+    return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveOverride(address: string, point: Point | null): Promise<string | null> {
+  try {
+    const companyId = await getDefaultCompanyId();
+    const result = point
+      ? await supabase
+          .from('map_pin_overrides')
+          .upsert(
+            { company_id: companyId, address, latitude: point.lat, longitude: point.lng, updated_at: new Date().toISOString() },
+            { onConflict: 'company_id,address' }
+          )
+      : await supabase.from('map_pin_overrides').delete().eq('company_id', companyId).eq('address', address);
+    return result.error ? result.error.message : null;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'error';
+  }
+}
+
 export default function WhiteMapDialog({ address, date, siteName, siteId, savedPoint, onSaved, onClose }: Props) {
   const [fixing, setFixing] = useState(false);
   const mapRef = useRef<HTMLDivElement>(null);
@@ -233,6 +268,16 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
         setPlace(address);
         setPoint({ lat: savedPoint.lat, lng: savedPoint.lng });
         setView({ lat: savedPoint.lat, lng: savedPoint.lng, zoom: 17 });
+        setStatus(address);
+        return;
+      }
+      // 現場マスタに無い現場でも、直したピンは住所ごとに覚えている
+      const remembered = await findOverride(address);
+      if (cancelled) return;
+      if (remembered) {
+        setPlace(address);
+        setPoint(remembered);
+        setView({ lat: remembered.lat, lng: remembered.lng, zoom: 17 });
         setStatus(address);
         return;
       }
@@ -366,17 +411,19 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
     const next = { lat: view.lat, lng: view.lng };
     setPoint(next);
     setFixing(false);
+    // 住所ごとに覚える（現場マスタに無い現場でも、次から同じ位置で開く）
+    const overrideError = await saveOverride(address, next);
     if (!siteId) {
-      setStatus('ピンを動かしました（現場マスタに無いので保存はしていません）');
+      setStatus(overrideError ? 'ピンは動かしましたが、保存できませんでした' : 'ピンの位置を保存しました（次回から同じ位置で開きます）');
       return;
     }
     const { error } = await supabase.from('sites').update({ latitude: next.lat, longitude: next.lng }).eq('id', siteId);
-    if (error) {
+    if (error && overrideError) {
       setStatus('ピンは動かしましたが、保存できませんでした');
       return;
     }
-    onSaved?.(siteId, next);
-    setStatus('ピンの位置を現場マスタに保存しました');
+    if (!error) onSaved?.(siteId, next);
+    setStatus('ピンの位置を保存しました（次回から同じ位置で開きます）');
   }
 
   // 保存した位置が違っていたときに、保存を消して住所から出し直す
@@ -390,6 +437,7 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
     }
     setPoint({ lat: found.lat, lng: found.lng });
     setView({ lat: found.lat, lng: found.lng, zoom: 17 });
+    await saveOverride(address, null);
     if (siteId) {
       await supabase.from('sites').update({ latitude: null, longitude: null }).eq('id', siteId);
       onSaved?.(siteId, null);
@@ -460,7 +508,7 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
                 <div className="absolute h-12 w-px bg-rose-600" />
               </div>
             ) : null}
-            <div className="absolute bottom-3 left-3 flex gap-2">
+            <div className="absolute bottom-3 left-1/2 flex w-max max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-wrap justify-center gap-2">
               {fixing ? (
                 <>
                   <button
