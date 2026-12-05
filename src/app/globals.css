@@ -34,3 +34,36 @@ body {
 }
 
 input[type='date'], input[type='month'], input[type='time'] { min-width: 0; max-width: 100%; }
+
+/* iPhone は日付入力の「2026/11/28」を CSS で消せない。幅0の箱に隔離し、画面には出さない */
+.board-date-input {
+  position: static;
+  display: block;
+  width: 1px;
+  height: 1px;
+  max-width: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  border: 0;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  -webkit-text-fill-color: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  pointer-events: none;
+}
+
+.board-date-input::-webkit-datetime-edit,
+.board-date-input::-webkit-datetime-edit-fields-wrapper,
+.board-date-input::-webkit-datetime-edit-text,
+.board-date-input::-webkit-datetime-edit-month-field,
+.board-date-input::-webkit-datetime-edit-day-field,
+.board-date-input::-webkit-datetime-edit-year-field,
+.board-date-input::-webkit-inner-spin-button,
+.board-date-input::-webkit-calendar-picker-indicator {
+  display: none;
+  -webkit-appearance: none;
+  opacity: 0;
+}

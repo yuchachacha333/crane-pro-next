@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -1187,6 +1187,27 @@ export default function CraneProApp() {
     const last = new Date(year, month, 0).getDate();
     return Array.from({ length: last }, (_, index) => `${boardDate.slice(0, 7)}-${String(index + 1).padStart(2, '0')}`);
   }, [boardDate]);
+  const dayStripRef = useRef<HTMLDivElement>(null);
+  const boardDateRef = useRef<HTMLInputElement>(null);
+  const openBoardDate = () => {
+    const input = boardDateRef.current;
+    if (!input) return;
+    // iPhone は日付入力の文字を消せないので、入力自体は画面の外に置き、ここからカレンダーだけ開く
+    try {
+      input.showPicker();
+    } catch {
+      input.focus();
+    }
+  };
+  // 携帯では1〜31が横スクロールになる。選んだ日が画面の外に残らないよう、その日を中央に出す
+  useLayoutEffect(() => {
+    const root = dayStripRef.current;
+    if (!root || !boardDate) return;
+    const button = root.querySelector<HTMLElement>(`[data-day="${boardDate}"]`);
+    if (!button) return;
+    const left = button.offsetLeft - (root.clientWidth - button.offsetWidth) / 2;
+    root.scrollLeft = Math.max(0, left);
+  }, [boardDate, monthDays]);
 
   return (
     <>
@@ -1287,27 +1308,38 @@ export default function CraneProApp() {
             </div>
 
             {/* 日付・曜日・六曜（タップでカレンダー） */}
-            <div className="order-3 -mx-2 flex w-[calc(100%+1rem)] items-center justify-center gap-1 md:mx-0 md:w-full 2xl:order-2 2xl:w-auto 2xl:flex-1 2xl:gap-2">
+            <div className="relative order-3 flex w-full items-center justify-center gap-1 md:gap-2 2xl:order-2 2xl:w-auto 2xl:flex-1">
+              <div aria-hidden="true" className="pointer-events-none fixed top-0 left-0 h-px w-px overflow-hidden [clip-path:inset(50%)]">
+                <input
+                  ref={boardDateRef}
+                  type="date"
+                  tabIndex={-1}
+                  value={boardDate}
+                  onChange={(e) => e.target.value && setBoardDate(e.target.value)}
+                  className="board-date-input"
+                />
+              </div>
               <button
                 onClick={() => setBoardDate(shiftIsoDate(boardDate, -1))}
-                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 md:h-14 md:w-14"
+                className="w-9 h-11 shrink-0 md:w-14 md:h-14 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-700"
                 aria-label="前日"
               >
                 <ChevronLeft className="w-5 h-5 md:w-8 md:h-8" />
               </button>
 
-              <div className="flex h-10 min-w-0 flex-1 items-center justify-center gap-1 rounded-xl border border-sky-200 bg-sky-50 px-1 md:h-14 md:w-auto md:flex-none md:gap-3 md:px-4">
-                <input
-                  type="date"
-                  value={boardDate}
-                  aria-label="配車の日付"
-                  onChange={(e) => e.target.value && setBoardDate(e.target.value)}
-                  className="h-8 w-[9.25rem] shrink-0 rounded-lg border-2 border-sky-400 bg-white px-0.5 text-sm font-black text-black md:h-12 md:w-44 md:px-2 md:text-lg"
-                />
-                <span className="shrink-0 whitespace-nowrap text-[13px] font-bold leading-none text-sky-900 md:text-lg">（{weekdayLabel}）</span>
+              <button
+                type="button"
+                onClick={openBoardDate}
+                aria-label="カレンダーから日付を選ぶ"
+                className="flex min-h-11 h-auto min-w-0 flex-1 cursor-pointer flex-wrap items-center justify-center gap-x-1 gap-y-0.5 rounded-xl border border-sky-200 bg-sky-50 px-2 py-1 md:h-14 md:w-auto md:flex-none md:flex-nowrap md:gap-3 md:px-6"
+              >
+                <span className="text-base md:text-3xl font-black text-slate-900 leading-none whitespace-nowrap">
+                  {boardDate ? formatJapaneseMonthDay(boardDate) : '…'}
+                </span>
+                <span className="shrink-0 text-sm md:text-lg font-bold text-sky-900 leading-none whitespace-nowrap">（{weekdayLabel}）</span>
                 {rokuyoLabel && (
                   <span
-                    className={`shrink-0 whitespace-nowrap rounded-full px-1 py-0.5 text-xs font-extrabold leading-none md:px-2.5 md:text-sm ${
+                    className={`shrink-0 px-1.5 md:px-2.5 py-0.5 rounded-full text-[11px] md:text-sm font-extrabold leading-none ${
                       rokuyoLabel === '大安'
                         ? 'bg-rose-100 text-rose-800'
                         : rokuyoLabel === '仏滅'
@@ -1318,11 +1350,11 @@ export default function CraneProApp() {
                     {rokuyoLabel}
                   </span>
                 )}
-              </div>
+              </button>
 
               <button
                 onClick={() => setBoardDate(shiftIsoDate(boardDate, 1))}
-                className="flex h-10 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 md:h-14 md:w-14"
+                className="w-9 h-11 shrink-0 md:w-14 md:h-14 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 flex items-center justify-center text-slate-700"
                 aria-label="翌日"
               >
                 <ChevronRight className="w-5 h-5 md:w-8 md:h-8" />
@@ -1330,7 +1362,7 @@ export default function CraneProApp() {
 
               <button
                 onClick={() => setBoardDate(getTodayIso())}
-                className="hidden h-10 shrink-0 rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-700 hover:bg-slate-50 md:inline-flex md:h-14 md:items-center md:px-4 md:text-base"
+                className="px-2.5 h-11 shrink-0 md:px-4 md:h-14 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm md:text-base font-bold text-slate-700"
               >
                 今日
               </button>
@@ -1339,7 +1371,7 @@ export default function CraneProApp() {
         </div>
 
         {monthDays.length > 0 && (
-          <div className="flex flex-nowrap md:flex-wrap gap-1 mb-3 md:mb-4 overflow-x-auto md:overflow-visible pb-1">
+          <div ref={dayStripRef} className="flex flex-nowrap md:flex-wrap gap-1 mb-3 md:mb-4 overflow-x-auto md:overflow-visible pb-1">
             {monthDays.map((day) => {
               const count = monthCounts[day] ?? 0;
               const active = day === boardDate;
@@ -1349,6 +1381,8 @@ export default function CraneProApp() {
                   key={day}
                   type="button"
                   data-board-day={day}
+                  data-day={day}
+                  aria-current={active ? 'date' : undefined}
                   onClick={() => setBoardDate(day)}
                   className={`h-10 min-w-10 md:h-12 md:min-w-11 shrink-0 px-1.5 md:px-2 rounded-lg text-sm md:text-base font-extrabold leading-none ${
                     unassigned
