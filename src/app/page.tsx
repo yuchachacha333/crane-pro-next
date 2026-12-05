@@ -584,7 +584,7 @@ export default function CraneProApp() {
       }
     }
     if (opened.purchase_amount == null && opened.supplier_name) {
-      const remembered = await latestPurchase(opened.supplier_code || '', opened.supplier_name);
+      const remembered = await latestPurchase(opened.supplier_code || '', opened.supplier_name, opened.customer_name || '', opened.requested_model || '');
       if (remembered != null) opened.purchase_amount = remembered;
     }
     setSelectedJob(opened);
@@ -1069,14 +1069,17 @@ export default function CraneProApp() {
     };
     handleUpdateField(row.id, patch);
   };
-  const latestPurchase = async (supplierCode: string, supplierName: string) => {
+  // 仕入金額は「仕入先 × 得意先 × 機種」ごとに、いちばん新しい入力値を使う
+  const latestPurchase = async (supplierCode: string, supplierName: string, customerName = '', model = '') => {
     let query = supabase
       .from('dispatches')
       .select('purchase_amount')
       .not('purchase_amount', 'is', null)
       .order('work_date', { ascending: false })
+      .order('created_at', { ascending: false })
       .limit(1);
     query = supplierCode ? query.eq('supplier_code', supplierCode) : query.eq('supplier_name', supplierName);
+    query = query.eq('customer_name', customerName).eq('requested_model', model);
     const { data, error } = await query;
     if (error || data?.[0]?.purchase_amount == null) return null;
     const amount = Number(data[0].purchase_amount);
@@ -1084,7 +1087,7 @@ export default function CraneProApp() {
   };
   const rememberPurchase = (row: DispatchRecord, supplierCode: string, supplierName: string) => {
     if (!supplierName || row.purchase_amount != null) return;
-    void latestPurchase(supplierCode, supplierName).then((amount) => {
+    void latestPurchase(supplierCode, supplierName, row.customer_name || '', row.requested_model || '').then((amount) => {
       if (amount == null) return;
       setDispatches((prev) => {
         const current = prev.find((item) => item.id === row.id);
@@ -2668,7 +2671,7 @@ export default function CraneProApp() {
                             };
                             setSelectedJob(next);
                             if (name && selectedJob.purchase_amount == null) {
-                              void latestPurchase(hit?.code || '', name).then((amount) => {
+                              void latestPurchase(hit?.code || '', name, selectedJob.customer_name || '', selectedJob.requested_model || '').then((amount) => {
                                 if (amount == null) return;
                                 setSelectedJob((current) =>
                                   current && current.id === selectedJob.id && current.supplier_name === name && current.purchase_amount == null
@@ -2781,12 +2784,17 @@ export default function CraneProApp() {
                           ))}
                         </div>
                         <p className="mt-2 text-right text-xs font-extrabold text-slate-700">
-                          支払合計（税抜）{' '}
-                          {(
+                          支払合計（税込）{' '}
+                          {Math.round(
+                            (Number(selectedJob.purchase_amount || 0) +
+                              purchaseExtras.reduce((sum, e) => sum + Number(e.quantity || 0) * Number(e.unit_price || 0), 0)) *
+                              1.1
+                          ).toLocaleString()}
+                          円（税抜 {(
                             Number(selectedJob.purchase_amount || 0) +
                             purchaseExtras.reduce((sum, e) => sum + Number(e.quantity || 0) * Number(e.unit_price || 0), 0)
                           ).toLocaleString()}
-                          円
+                          円）
                         </p>
                       </div>
                     ) : null}

@@ -91,17 +91,7 @@ function totalsOf(rows: Row[]) {
   return { sum, missing };
 }
 
-function amountsMatch(sum: number, missing: number, invoiceTotal: number | null) {
-  return invoiceTotal != null && missing === 0 && Math.round(invoiceTotal) === Math.round(sum);
-}
-
-function diffText(sum: number, invoiceTotal: number | null) {
-  if (invoiceTotal == null) return '総額を入れてください';
-  const diff = Math.round(invoiceTotal - sum);
-  if (diff === 0) return '一致';
-  if (diff > 0) return `請求書が ${money(diff)} 多い`;
-  return `入力が ${money(-diff)} 多い`;
-}
+const withTax = (amount: number) => Math.round(amount * 1.1);
 
 function isMissingTable(message: string) {
   return /supplier_invoice_checks|schema cache|does not exist|relation/i.test(message);
@@ -292,7 +282,7 @@ export default function PayablesClient() {
     for (const group of groups) {
       const invoiceTotal = asAmount(invoiceDraft[group.key] ?? '');
       const stored = checks[group.key];
-      if (stored?.confirmed && amountsMatch(group.sum, group.missing, invoiceTotal)) confirmed += 1;
+      if (stored?.confirmed) confirmed += 1;
     }
     return {
       suppliers: groups.length,
@@ -358,15 +348,10 @@ export default function PayablesClient() {
 
   async function saveInvoice(group: Group, raw: string) {
     const invoiceTotal = asAmount(raw);
-    const { sum, missing } = totalsOf(rowsRef.current.filter((row) => row.supplierKey === group.key));
     const stored = checksRef.current[group.key];
-    const stillConfirmed = Boolean(stored?.confirmed) && amountsMatch(sum, missing, invoiceTotal);
     if (!stored && invoiceTotal == null) return;
-    if (stored && stored.invoice_total === invoiceTotal && stored.confirmed === stillConfirmed) return;
-    await enqueue(group.key, async () => {
-      await writeCheck(group, invoiceTotal);
-      if (stored?.confirmed && !amountsMatch(sum, missing, invoiceTotal)) await writeCheck(group, invoiceTotal, false);
-    });
+    if (stored && stored.invoice_total === invoiceTotal) return;
+    await enqueue(group.key, () => writeCheck(group, invoiceTotal));
   }
 
   // 請求書の総額が未入力で、配車の仕入金額がすべて入っている仕入先は、その合計を入れた状態で見せる
@@ -374,12 +359,11 @@ export default function PayablesClient() {
     const typed = invoiceDraft[group.key];
     if (typed !== undefined) return typed;
     if (checks[group.key]) return '';
-    return group.missing === 0 && group.sum > 0 ? String(Math.round(group.sum)) : '';
+    return group.missing === 0 && group.sum > 0 ? String(withTax(group.sum)) : '';
   }
 
   async function saveConfirmed(group: Group, confirmed: boolean) {
     const invoiceTotal = asAmount(draftOf(group));
-    if (confirmed && !amountsMatch(group.sum, group.missing, invoiceTotal)) return;
     await saveCheck(group, invoiceTotal, confirmed);
   }
 
@@ -421,14 +405,6 @@ export default function PayablesClient() {
       }
       setError('');
     });
-    const stored = checksRef.current[row.supplierKey];
-    if (!stored?.confirmed) return;
-    const siblings = rowsRef.current.filter((item) => item.supplierKey === row.supplierKey);
-    const { sum, missing } = totalsOf(siblings);
-    if (amountsMatch(sum, missing, stored.invoice_total)) return;
-    const group = groups.find((item) => item.key === row.supplierKey);
-    if (!group) return;
-    await saveCheck({ ...group, rows: siblings, sum, missing }, stored.invoice_total, false);
   }
 
   async function saveAmount(row: Row, raw: string) {
@@ -448,14 +424,6 @@ export default function PayablesClient() {
     rowsRef.current = nextRows;
     setRows(nextRows);
     setError('');
-    const stored = checksRef.current[row.supplierKey];
-    if (!stored?.confirmed) return;
-    const siblings = nextRows.filter((item) => item.supplierKey === row.supplierKey);
-    const { sum, missing } = totalsOf(siblings);
-    if (amountsMatch(sum, missing, stored.invoice_total)) return;
-    const group = groups.find((item) => item.key === row.supplierKey);
-    if (!group) return;
-    await saveCheck({ ...group, rows: siblings, sum, missing }, stored.invoice_total, false);
   }
 
   const th = 'border border-slate-500 px-3 py-2 font-extrabold whitespace-nowrap text-sm';
@@ -469,7 +437,7 @@ export default function PayablesClient() {
           <div>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">庸車支払の照合</h1>
             <p className="mt-1 max-w-3xl text-sm text-slate-600">
-              月に1回、仕入先から来た請求書の税抜総額と、配車に入っている仕入金額の合計を照らします。残業や高速などの内訳は、届いた請求書を残して管理します。
+              月に1回、仕入先から来た請求書の税込総額を入力し、配車に入っている仕入金額（税抜に10%）の合計と見比べて、確認済みにチェックします。残業や高速などの内訳は、届いた請求書を残して管理します。
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -493,8 +461,8 @@ export default function PayablesClient() {
         <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
           {[
             { label: '仕入先', value: `${summary.suppliers}社`, sub: 'この月の庸車' },
-            { label: '入力合計（税抜）', value: money(summary.sum), sub: '配車の仕入金額' },
-            { label: '確認済み', value: `${summary.confirmed} / ${summary.suppliers}社`, sub: summary.suppliers > 0 && summary.confirmed === summary.suppliers ? 'この月は確認が終わっています' : '総額が一致した仕入先' },
+            { label: '入力合計（税込）', value: money(withTax(summary.sum)), sub: '配車の仕入金額＋付帯（税抜×1.1）' },
+            { label: '確認済み', value: `${summary.confirmed} / ${summary.suppliers}社`, sub: summary.suppliers > 0 && summary.confirmed === summary.suppliers ? 'この月は確認が終わっています' : 'チェックした仕入先' },
           ].map((card) => (
             <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="text-sm font-extrabold text-slate-600">{card.label}</div>
@@ -514,26 +482,25 @@ export default function PayablesClient() {
           {groups.map((group) => {
             const draft = draftOf(group);
             const invoiceTotal = asAmount(draft);
-            const matched = amountsMatch(group.sum, group.missing, invoiceTotal);
-            const confirmed = Boolean(checks[group.key]?.confirmed) && matched;
+            const confirmed = Boolean(checks[group.key]?.confirmed);
             const isOpen = open === group.key;
-            const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : invoiceTotal == null ? '総額未入力' : matched ? '金額一致・未確認' : '差額あり';
+            const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : invoiceTotal == null ? '総額未入力' : '未確認';
             const statusClass = confirmed ? 'bg-teal-100 text-teal-900' : 'bg-amber-100 text-amber-950';
             return (
               <section key={group.key} className={`rounded-2xl border bg-white shadow-sm ${confirmed ? 'border-teal-300' : 'border-slate-200'}`}>
-                <div className="grid grid-cols-2 items-end gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_10rem_11rem_8.5rem_10rem]">
+                <div className="grid grid-cols-2 items-end gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_11rem_8.5rem_10rem]">
                   <div className="col-span-2 min-w-0 lg:col-span-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-black">{group.name}</h2>
                       <span className={`rounded-lg px-2 py-0.5 text-xs font-black ${statusClass}`}>{status}</span>
                     </div>
                     <p className="text-xs font-bold text-slate-600">
-                      {group.rows.length}件　入力合計 {money(group.sum)}
+                      {group.rows.length}件　入力合計（税込）{money(withTax(group.sum))}
                       {group.code ? `　コード ${group.code}` : ''}
                     </p>
                   </div>
                   <label className="block text-xs font-bold text-slate-600">
-                    請求書の総額（税抜）
+                    請求書の総額（税込）
                     <input
                       inputMode="numeric"
                       value={draft}
@@ -546,15 +513,10 @@ export default function PayablesClient() {
                       className="mt-1 block h-11 w-full min-w-0 rounded-xl border border-slate-300 px-3 text-right text-base font-black text-black"
                     />
                   </label>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-600">差額</div>
-                    <div className={`text-sm font-black ${matched ? 'text-teal-800' : 'text-amber-900'}`}>{diffText(group.sum, invoiceTotal)}</div>
-                  </div>
-                  <label className={`flex h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-black ${matched ? 'border-teal-700 text-teal-900' : 'border-slate-200 text-slate-400'}`}>
+                  <label className="flex h-11 items-center justify-center gap-2 rounded-xl border border-teal-700 px-3 text-sm font-black text-teal-900">
                     <input
                       type="checkbox"
                       checked={confirmed}
-                      disabled={!matched}
                       onChange={(event) => void saveConfirmed(group, event.target.checked)}
                       className="h-5 w-5"
                     />
@@ -622,7 +584,7 @@ export default function PayablesClient() {
                               <td colSpan={6} className="border border-slate-300 px-3 py-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-700">
-                                    支払付帯（残業・鉄板・高速代など）　この配車の支払合計 {money((row.purchase_amount ?? 0) + extraSum(row.extras))}
+                                    支払付帯（残業・鉄板・高速代など）　この配車の支払合計 税込 {money(withTax((row.purchase_amount ?? 0) + extraSum(row.extras)))}（税抜 {money((row.purchase_amount ?? 0) + extraSum(row.extras))}）
                                   </span>
                                   <button
                                     type="button"
