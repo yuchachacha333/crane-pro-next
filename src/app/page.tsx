@@ -65,6 +65,7 @@ interface DispatchRecord {
   notes: string;
   request_notes?: string;
   invoice_note?: string;
+  is_day_off?: boolean;
   supplier_code: string;
   supplier_name: string;
   is_dispatched: boolean;
@@ -119,6 +120,22 @@ function siteGuestPatch(
 
 function isUnassigned(row: Pick<DispatchRecord, 'operator_name' | 'supplier_name' | 'is_cancelled'>) {
   return !row.is_cancelled && !row.operator_name?.trim() && !row.supplier_name?.trim();
+}
+
+function hasSiteInfo(row: {
+  site_name?: string | null;
+  site_code?: string | null;
+  site_address?: string | null;
+}) {
+  return Boolean(row.site_name?.trim() || row.site_code?.trim() || row.site_address?.trim());
+}
+
+/** 配車ボードの備考。依頼書・指示書の備考と同じ文面は、転記されたものなので出さない。 */
+function boardNote(row: { notes?: string | null; request_notes?: string | null }) {
+  const notes = String(row.notes || '');
+  const request = String(row.request_notes || '').trim();
+  if (request && notes.trim() === request) return '';
+  return notes;
 }
 
 // 付帯（残業・鉄板・高速代・回送・費用など）にあたる商品マスタ。機械・車両は含めない。
@@ -183,7 +200,13 @@ export default function CraneProApp() {
   const [contactDraft, setContactDraft] = useState<ContactDraft | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [attachJobId, setAttachJobId] = useState<string | null>(null);
-  const [mapTarget, setMapTarget] = useState<{ address: string; date: string; siteName: string } | null>(null);
+  const [mapTarget, setMapTarget] = useState<{
+    address: string;
+    date: string;
+    siteName: string;
+    siteId?: string;
+    point?: { lat: number; lng: number };
+  } | null>(null);
   const [nearbyTarget, setNearbyTarget] = useState<{ address: string; siteName: string } | null>(null);
 
   const showToast = (msg: string) => {
@@ -442,6 +465,9 @@ export default function CraneProApp() {
     const previous = dispatchesRef.current.find((item) => item.id === id);
     // 画面状態を即座に反映
     const nextPatch = { ...patch };
+    const merged = { ...previous, ...nextPatch };
+    if (nextPatch.is_day_off && hasSiteInfo(merged)) return;
+    if (hasSiteInfo(merged) && previous?.is_day_off) nextPatch.is_day_off = false;
     if (typeof nextPatch.entry_time === 'string') nextPatch.entry_time = toHalfwidthTime(nextPatch.entry_time);
     setDispatches((prev) => {
       const next = prev.map((row) => {
@@ -463,7 +489,9 @@ export default function CraneProApp() {
     const { error } = await supabase.from('dispatches').update(nextPatch).eq('id', id);
     if (error) {
       showToast(
-        /client_job_code/i.test(error.message)
+        /is_day_off/i.test(error.message)
+          ? '休みを保存するには、Supabaseで supabase/dispatch_day_off.sql を実行してください'
+          : /client_job_code/i.test(error.message)
           ? '工事コードを保存するには、Supabaseで supabase/dispatch_client_job_code.sql を実行してください'
           : /supplier_contact/i.test(error.message)
             ? '庸車の担当者を保存するには、Supabaseで supabase/dispatch_supplier_contact.sql を実行してください'
@@ -868,7 +896,16 @@ export default function CraneProApp() {
   const openMap = (row: DispatchRecord) => {
     const address = addressOf(row);
     if (!address) return;
-    setMapTarget({ address, date: row.work_date, siteName: row.site_name || '現場' });
+    const site = findSite(row);
+    const lat = site?.latitude == null || site.latitude === '' ? NaN : Number(site.latitude);
+    const lng = site?.longitude == null || site.longitude === '' ? NaN : Number(site.longitude);
+    setMapTarget({
+      address,
+      date: row.work_date,
+      siteName: row.site_name || '現場',
+      siteId: site?.id ? String(site.id) : undefined,
+      point: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : undefined,
+    });
   };
   const openNearby = (row: DispatchRecord) => {
     const address = addressOf(row);
@@ -1012,6 +1049,30 @@ export default function CraneProApp() {
     });
     if (val) rememberPurchase(row, hit?.code || '', val);
   };
+  const applyOperator = (row: DispatchRecord, val: string) => {
+    const hit = operators.find((op) => op.name === val);
+    handleUpdateField(row.id, {
+      operator_name: val,
+      ...(hit
+        ? {
+            operator_code: hit.code || '',
+            supplier_name: '',
+            supplier_code: '',
+            supplier_contact_code: '',
+            supplier_contact_name: '',
+            supplier_contact_tel: '',
+          }
+        : val
+          ? {
+              supplier_name: '',
+              supplier_code: '',
+              supplier_contact_code: '',
+              supplier_contact_name: '',
+              supplier_contact_tel: '',
+            }
+          : { operator_code: '' }),
+    });
+  };
   const commitSite = (row: DispatchRecord, value: string, site?: (typeof sites)[number]) => {
     if (!value && !site) {
       handleUpdateField(row.id, { site_name: '', site_code: '', site_address: '' });
@@ -1052,7 +1113,8 @@ export default function CraneProApp() {
     row: DispatchRecord,
     onPick: (patch: Partial<DispatchRecord>) => void,
     className = 'w-full h-8 px-2 text-xs font-bold bg-teal-50 outline-none',
-    party: 'customer' | 'supplier' = 'customer'
+    party: 'customer' | 'supplier' = 'customer',
+    showTel = true
   ) {
     const partyCode = party === 'supplier' ? row.supplier_code || '' : row.customer_code || '';
     const partyName = party === 'supplier' ? row.supplier_name || '' : row.customer_name || '';
@@ -1106,12 +1168,12 @@ export default function CraneProApp() {
         {!known && currentName ? (
           <option value="__current__">
             {currentName}
-            {currentTel ? ` ${currentTel}` : ''}
+            {showTel && currentTel ? ` ${currentTel}` : ''}
           </option>
         ) : null}
         {people.map((person) => (
           <option key={person.id} value={person.code}>
-            {person.name} {person.tel}
+            {showTel ? `${person.name} ${person.tel}` : person.name}
           </option>
         ))}
         <option value="__new__">新規登録</option>
@@ -1360,7 +1422,7 @@ export default function CraneProApp() {
                 <thead>
                   <tr className="bg-sky-100/80 border-b-2 border-sky-300 text-slate-800 text-xs font-extrabold">
                     <th className="p-2.5 border-r border-slate-200 w-40">操作</th>
-                    <th className="p-2.5 border-r border-slate-200 w-32">オペレーター</th>
+                    <th className="p-2.5 border-r border-slate-200 w-28 max-w-28">オペレーター</th>
                     <th className="p-2.5 border-r border-slate-200 w-40">庸車（仕入先）</th>
                     <th className="p-2.5 border-r border-slate-200 w-44">得意先</th>
                     <th className="p-2.5 border-r border-slate-200 w-52">
@@ -1391,7 +1453,9 @@ export default function CraneProApp() {
                         className={`transition ${
                           row.is_cancelled
                             ? 'bg-rose-50/60 text-slate-400'
-                            : undispatched
+                            : row.is_day_off
+                              ? 'bg-slate-300 text-slate-700'
+                              : undispatched
                               ? 'bg-amber-100 hover:bg-amber-50'
                               : idx % 2 === 1
                                 ? 'bg-sky-50/30 hover:bg-teal-50/40'
@@ -1428,7 +1492,8 @@ export default function CraneProApp() {
                         </td>
 
                         {/* オペレーター（庸車が入っている場合はロック） */}
-                        <td className={`p-0 border-r border-slate-200 ${ownOp ? 'bg-emerald-400' : ''}`}>
+                        <td className={`w-28 max-w-28 p-0 border-r border-slate-200 ${row.is_day_off ? '' : ownOp ? 'bg-emerald-400' : ''}`}>
+                          <div className="flex flex-col">
                           <input
                             type="text"
                             list="operator-names"
@@ -1461,10 +1526,26 @@ export default function CraneProApp() {
                                     : { operator_code: '' }),
                               });
                             }}
-                            className={`w-full h-11 px-2.5 font-bold outline-none focus:ring-2 focus:ring-teal-700 disabled:bg-slate-100 disabled:text-slate-400 ${
-                              ownOp ? 'bg-emerald-400 focus:bg-emerald-300' : 'bg-transparent focus:bg-white'
+                            className={`w-full min-w-0 h-8 px-2.5 font-bold outline-none focus:ring-2 focus:ring-teal-700 disabled:bg-slate-100 disabled:text-slate-400 ${
+                              row.is_day_off ? 'bg-transparent' : ownOp ? 'bg-emerald-400 focus:bg-emerald-300' : 'bg-transparent focus:bg-white'
                             }`}
                           />
+                          <button
+                            type="button"
+                            disabled={hasSiteInfo(row)}
+                            title={hasSiteInfo(row) ? '現場が入っている行は休みにできません' : 'このオペレーターを休みにする'}
+                            onClick={() => handleUpdateField(row.id, { is_day_off: !row.is_day_off })}
+                            className={`mx-1 mb-1 h-5 shrink-0 rounded-md px-1.5 text-[11px] font-black leading-none ${
+                              hasSiteInfo(row)
+                                ? 'cursor-not-allowed bg-slate-200 text-slate-400'
+                                : row.is_day_off
+                                  ? 'bg-slate-700 text-white'
+                                  : 'border border-dashed border-slate-400 bg-white/60 text-slate-500'
+                            }`}
+                          >
+                            {row.is_day_off ? '✓休み' : '＋休み'}
+                          </button>
+                          </div>
                         </td>
 
                         {/* 庸車（オペレーターが入っている場合はロック） */}
@@ -1504,9 +1585,10 @@ export default function CraneProApp() {
                         <td className="p-0 border-r border-slate-200">
                           <div className="flex items-stretch">
                             <div className="min-w-0 flex-1">
+                              {row.is_day_off ? <div className="px-2 pt-1 text-sm font-black text-slate-800">休み</div> : null}
                               <SuggestInput
                                 value={row.site_name || ''}
-                                placeholder="現場名"
+                                placeholder={row.is_day_off ? '休み' : '現場名'}
                                 title="現場を選ぶ"
                                 options={siteChoices(row.customer_code || '', row.customer_name || '', row.site_name || '')}
                                 onChange={(val) => {
@@ -1613,7 +1695,7 @@ export default function CraneProApp() {
                           )}
                           <textarea
                             rows={2}
-                            value={row.notes || ''}
+                            value={boardNote(row)}
                             placeholder={siteAddress ? '追記' : '備考'}
                             onChange={(e) =>
                               handleUpdateField(row.id, { notes: e.target.value })
@@ -1669,7 +1751,9 @@ export default function CraneProApp() {
                   className={`rounded-2xl border p-4 shadow-sm ${
                     row.is_cancelled
                       ? 'bg-rose-50/70 border-rose-200'
-                      : isUnassigned(row)
+                      : row.is_day_off
+                        ? 'bg-slate-300 border-slate-400'
+                        : isUnassigned(row)
                         ? 'bg-amber-100 border-amber-300'
                         : 'bg-white border-slate-200'
                   }`}
@@ -1716,7 +1800,7 @@ export default function CraneProApp() {
 
                   {editingId !== row.id && (
                     <div>
-                      <div className="font-extrabold text-lg text-slate-900">{row.site_name || '（現場名未入力）'}</div>
+                      <div className="font-extrabold text-lg text-slate-900">{row.is_day_off ? '休み' : row.site_name || '（現場名未入力）'}</div>
                       {row.client_job_code?.trim() && (
                         <div className="text-xs font-black text-slate-500">工事コード {row.client_job_code}</div>
                       )}
@@ -1730,7 +1814,7 @@ export default function CraneProApp() {
                       )}
                       <div className="mt-2 text-sm font-bold text-slate-800">
                         {row.operator_name ? (
-                          <span className={ownOp ? 'inline-block rounded-md bg-emerald-400 px-2 py-0.5' : ''}>
+                          <span className={row.is_day_off ? '' : ownOp ? 'inline-block rounded-md bg-emerald-400 px-2 py-0.5' : ''}>
                             オペ: {row.operator_name}
                           </span>
                         ) : row.supplier_name ? (
@@ -1738,6 +1822,20 @@ export default function CraneProApp() {
                         ) : (
                           'オペ・庸車 未割当'
                         )}
+                        <button
+                          type="button"
+                          disabled={hasSiteInfo(row)}
+                          onClick={() => handleUpdateField(row.id, { is_day_off: !row.is_day_off })}
+                          className={`ml-2 h-8 rounded-lg px-2 text-xs font-black ${
+                            hasSiteInfo(row)
+                              ? 'cursor-not-allowed bg-slate-200 text-slate-400'
+                              : row.is_day_off
+                                ? 'bg-slate-700 text-white'
+                                : 'border border-dashed border-slate-400 bg-white/60 text-slate-500'
+                          }`}
+                        >
+                          {row.is_day_off ? '✓休み' : '＋休み'}
+                        </button>
                         {row.is_cancelled ? ' / 取消' : ''}
                       </div>
                     </div>
@@ -1762,7 +1860,7 @@ export default function CraneProApp() {
                       <span className="text-[11px] font-extrabold text-slate-500">配車先（現場）</span>
                       <SuggestInput
                         value={row.site_name || ''}
-                        placeholder="現場名"
+                        placeholder={row.is_day_off ? '休み' : '現場名'}
                         title="現場を選ぶ"
                         options={siteChoices(row.customer_code || '', row.customer_name || '', row.site_name || '')}
                         onChange={(val) => {
@@ -1805,40 +1903,41 @@ export default function CraneProApp() {
                     <div className="grid grid-cols-2 gap-2">
                       <label className="block">
                         <span className="text-[11px] font-extrabold text-slate-500">オペレーター</span>
-                        <input
-                          type="text"
-                          list="operator-names"
-                          autoComplete="off"
-                          disabled={hasSup && !hasOp}
-                          value={row.operator_name || ''}
-                          placeholder={hasSup ? '庸車指定中' : 'オペ入力'}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            const hit = operators.find((op) => op.name === val);
-                            handleUpdateField(row.id, {
-                              operator_name: val,
-                              ...(hit
-                                ? {
-                                    operator_code: hit.code || '',
-                                    supplier_name: '',
-                                    supplier_code: '',
-                                    supplier_contact_code: '',
-                                    supplier_contact_name: '',
-                                    supplier_contact_tel: '',
-                                  }
-                                : val
-                                  ? {
-                                      supplier_name: '',
-                                      supplier_code: '',
-                                      supplier_contact_code: '',
-                                      supplier_contact_name: '',
-                                      supplier_contact_tel: '',
-                                    }
-                                  : { operator_code: '' }),
-                            });
-                          }}
-                          className={`${fieldClass} ${ownOp ? 'bg-emerald-400 border-emerald-600' : ''}`}
-                        />
+                        {hasSup && !hasOp ? (
+                          <input
+                            type="text"
+                            disabled
+                            value=""
+                            placeholder="庸車指定中"
+                            className={fieldClass}
+                          />
+                        ) : (
+                          <SuggestInput
+                            title="オペレーターを選ぶ"
+                            value={row.operator_name || ''}
+                            placeholder="オペ入力"
+                            options={operators
+                              .filter((op) => op.name)
+                              .map((op) => ({ id: String(op.id || op.code || op.name), value: String(op.name) }))}
+                            onChange={(val) => applyOperator(row, val)}
+                            onPick={(option) => applyOperator(row, option.value)}
+                            className={`${fieldClass} ${row.is_day_off ? '' : ownOp ? 'bg-emerald-400 border-emerald-600' : ''}`}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          disabled={hasSiteInfo(row)}
+                          onClick={() => handleUpdateField(row.id, { is_day_off: !row.is_day_off })}
+                          className={`mt-1 h-10 w-full rounded-lg text-xs font-black ${
+                            hasSiteInfo(row)
+                              ? 'cursor-not-allowed bg-slate-200 text-slate-400'
+                              : row.is_day_off
+                                ? 'bg-slate-700 text-white'
+                                : 'border border-dashed border-slate-400 bg-white/60 text-slate-500'
+                          }`}
+                        >
+                          {row.is_day_off ? '✓ 休みにしています（押すと戻す）' : '＋ 休みにする'}
+                        </button>
                       </label>
                       <label className="block">
                         <span className="text-[11px] font-extrabold text-slate-500">庸車</span>
@@ -1896,7 +1995,7 @@ export default function CraneProApp() {
                       {siteAddress && <div className="mb-1 text-sm font-bold text-slate-900">{siteAddress}</div>}
                       <textarea
                         rows={2}
-                        value={row.notes || ''}
+                        value={boardNote(row)}
                         placeholder={siteAddress ? '追記' : '備考'}
                         onChange={(e) => handleUpdateField(row.id, { notes: e.target.value })}
                         className="w-full min-h-10 resize-y whitespace-pre-wrap break-words rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm font-bold outline-none focus:ring-2 focus:ring-teal-600"
@@ -2080,7 +2179,7 @@ export default function CraneProApp() {
             <div className="bg-white px-5 pt-2 border-b border-slate-200 flex gap-2">
               {[
                 { key: 'sales', label: '売上詳細・付帯明細' },
-                { key: 'hire', label: '配車・作業指示' },
+                { key: 'hire', label: '配車・作業指示・支払' },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -2316,7 +2415,7 @@ export default function CraneProApp() {
               )}
 
               {jobTab === 'hire' && (
-                <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-4">
+                <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-4 [&_input]:min-w-0 [&_input]:max-w-full [&_select]:min-w-0 [&_select]:max-w-full [&_textarea]:max-w-full [&_.grid>div]:min-w-0">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <h3 className="font-extrabold text-sm text-slate-800">日程・現場連絡・印刷</h3>
                     <div className="flex flex-wrap gap-2">
@@ -2354,7 +2453,7 @@ export default function CraneProApp() {
                         onChange={(e) =>
                           setSelectedJob({ ...selectedJob, work_date: e.target.value })
                         }
-                        className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
+                        className="block w-full min-w-0 max-w-full appearance-none h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white"
                       />
                     </div>
                     <div>
@@ -2506,7 +2605,9 @@ export default function CraneProApp() {
                         {contactChooser(
                           selectedJob,
                           (patch) => setSelectedJob({ ...selectedJob, ...patch }),
-                          'w-full h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white'
+                          'w-full min-w-0 h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white',
+                          'customer',
+                          false
                         )}
                       </div>
                       <div className="min-w-0">
@@ -2537,10 +2638,10 @@ export default function CraneProApp() {
                       <label className="block text-xs font-bold text-slate-600 mb-1">備考</label>
                       <textarea
                         rows={4}
-                        value={selectedJob.notes || selectedJob.request_notes || ''}
+                        value={selectedJob.request_notes || ''}
                         placeholder="配車依頼書と作業指示書の備考欄に印刷されます"
                         onChange={(e) =>
-                          setSelectedJob({ ...selectedJob, notes: e.target.value, request_notes: e.target.value })
+                          setSelectedJob({ ...selectedJob, request_notes: e.target.value })
                         }
                         className="w-full resize-y whitespace-pre-wrap break-words p-3 rounded-xl border border-slate-300 font-bold"
                       />
@@ -2606,6 +2707,13 @@ export default function CraneProApp() {
         address={mapTarget.address}
         date={mapTarget.date}
         siteName={mapTarget.siteName}
+        siteId={mapTarget.siteId}
+        savedPoint={mapTarget.point}
+        onSaved={(id, point) =>
+          setSites((current) =>
+            current.map((item) => (String(item.id) === id ? { ...item, latitude: point?.lat ?? null, longitude: point?.lng ?? null } : item))
+          )
+        }
         onClose={() => setMapTarget(null)}
       />
     )}

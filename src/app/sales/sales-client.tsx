@@ -20,6 +20,7 @@ type Job = {
   total_sales_amount: number | null;
   purchase_amount?: number | null;
   is_cancelled: boolean | null;
+  is_day_off?: boolean | null;
 };
 type Extra = { name: string; amount: number };
 type Row = Job & { base: number | null; extras: Extra[]; extraTotal: number; amount: number };
@@ -78,7 +79,7 @@ export default function SalesClient() {
         setLoading(false);
         return;
       }
-      const jobs = ((res.data ?? []) as Job[]).filter((j) => !j.is_cancelled);
+      const jobs = ((res.data ?? []) as Job[]).filter((j) => !j.is_cancelled && !j.is_day_off);
       const modelRes = await supabase
         .from('machine_models')
         .select('name, standard_price_a, night_standard_price')

@@ -89,26 +89,26 @@ export default function InvoicePreview({
   return (
     <div className="fixed inset-0 z-[60] overflow-auto bg-slate-300">
       <div className="no-print sticky top-0 z-10 flex items-center justify-between gap-3 bg-slate-900 px-4 py-3 text-white">
-        <div className="font-extrabold">
+        <div className="min-w-0 flex-1 truncate text-sm font-extrabold sm:text-base">
           請求書　{customer.name}
           {sumitomo ? `　No. ${sumitomo.quoteNo}` : ''}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => printSheetPages(shareFile, '請求書')}
-            className="h-10 px-4 rounded-lg bg-teal-500 font-extrabold text-slate-950"
+            className="h-10 shrink-0 whitespace-nowrap px-3 sm:px-4 rounded-lg bg-teal-500 font-extrabold text-slate-950"
           >
             印刷
           </button>
           <button
             type="button"
             onClick={() => shareSheetPages('請求書', shareFile).catch(() => undefined)}
-            className="h-10 px-4 rounded-lg bg-white font-extrabold text-slate-800"
+            className="h-10 shrink-0 whitespace-nowrap px-3 sm:px-4 rounded-lg bg-white font-extrabold text-slate-800"
           >
             共有
           </button>
-          <button type="button" onClick={onClose} className="h-10 px-4 rounded-lg bg-white font-extrabold text-slate-800">
+          <button type="button" onClick={onClose} className="h-10 shrink-0 whitespace-nowrap px-3 sm:px-4 rounded-lg bg-white font-extrabold text-slate-800">
             閉じる
           </button>
         </div>

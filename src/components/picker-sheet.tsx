@@ -222,7 +222,7 @@ export default function PickerSheet({
           }}
           placeholder="文字で探す（名前・カナ・漢字・英字）"
           autoComplete="off"
-          className="h-12 w-full rounded-xl border-2 border-slate-400 bg-white px-3 text-lg font-bold text-black placeholder:text-slate-500"
+          className="h-12 w-full rounded-xl border-2 border-slate-400 bg-white px-3 text-[16px] font-bold text-black placeholder:text-slate-500"
         />
         {onFreeText && query.trim() && (
           <button

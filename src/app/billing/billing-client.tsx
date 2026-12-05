@@ -37,6 +37,7 @@ type Job = {
   notes: string | null;
   invoice_note?: string | null;
   is_cancelled: boolean | null;
+  is_day_off?: boolean | null;
   start_time: string | null;
   end_time: string | null;
   work_hours: number | null;
@@ -251,7 +252,7 @@ export default function BillingClient() {
     let cancelled = false;
     setLoading(true);
     const columns =
-      'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, start_time, end_time, work_hours';
+      'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, is_day_off, start_time, end_time, work_hours';
     const loadJobs = (fields: string) =>
       supabase
         .from('dispatches')
@@ -356,7 +357,7 @@ export default function BillingClient() {
     const bucket = new Map<string, Group>();
     let skippedCount = 0;
     for (const job of jobs) {
-      if (job.is_cancelled) continue;
+      if (job.is_cancelled || job.is_day_off) continue;
       const code = (job.customer_code || '').trim();
       const key = code ? closeByCode.get(code) || '' : '';
       if (key !== close) {

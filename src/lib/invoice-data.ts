@@ -15,6 +15,7 @@ type JobRow = {
   notes: string | null;
   invoice_note?: string | null;
   is_cancelled: boolean | null;
+  is_day_off?: boolean | null;
   start_time: string | null;
   shift_type?: string | null;
 };
@@ -63,7 +64,7 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
   if (!named) throw new Error('得意先が見つかりません');
 
   let columns =
-    'id, work_date, customer_code, customer_name, site_name, contact_name, requested_model, shift_type, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, start_time';
+    'id, work_date, customer_code, customer_name, site_name, contact_name, requested_model, shift_type, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, is_day_off, start_time';
   let jobsRes = await supabase
     .from('dispatches')
     .select(columns)
@@ -72,6 +73,15 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
     .lte('work_date', end);
   if (jobsRes.error && /invoice_note/i.test(jobsRes.error.message)) {
     columns = columns.replace(', invoice_note', '');
+    jobsRes = await supabase
+      .from('dispatches')
+      .select(columns)
+      .eq('company_id', companyId)
+      .gte('work_date', start)
+      .lte('work_date', end);
+  }
+  if (jobsRes.error && /is_day_off/i.test(jobsRes.error.message)) {
+    columns = columns.replace(', is_day_off', '');
     jobsRes = await supabase
       .from('dispatches')
       .select(columns)
@@ -90,7 +100,7 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
   }
   if (jobsRes.error) throw new Error(jobsRes.error.message);
   const jobs = ((jobsRes.data ?? []) as unknown as JobRow[])
-    .filter((job) => !job.is_cancelled && sameCode(String(job.customer_code || ''), code))
+    .filter((job) => !job.is_cancelled && !job.is_day_off && sameCode(String(job.customer_code || ''), code))
     .sort((a, b) => a.work_date.localeCompare(b.work_date) || String(a.start_time || '').localeCompare(String(b.start_time || '')));
 
   const modelRes = await supabase

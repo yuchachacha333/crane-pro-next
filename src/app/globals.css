@@ -23,3 +23,14 @@ body {
   font-family: Arial, Helvetica, sans-serif;
   font-size: 1rem;
 }
+
+/* smartphone: inputs under 16px make the page zoom on focus; keep inputs at 16px+ and leave pinch zoom enabled */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: max(16px, 1em);
+  }
+}
+
+input[type='date'], input[type='month'], input[type='time'] { min-width: 0; max-width: 100%; }

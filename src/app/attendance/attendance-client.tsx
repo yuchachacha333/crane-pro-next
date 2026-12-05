@@ -130,7 +130,7 @@ export default function AttendanceClient() {
     supabase
       .from('dispatches')
       .select(
-        'id, work_date, operator_code, operator_name, supplier_name, is_cancelled, shift_type, start_time, end_time, work_hours, site_name, customer_name, requested_model'
+        'id, work_date, operator_code, operator_name, supplier_name, is_cancelled, is_day_off, shift_type, start_time, end_time, work_hours, site_name, customer_name, requested_model'
       )
       .eq('company_id', companyId)
       .gte('work_date', start)
@@ -204,17 +204,17 @@ export default function AttendanceClient() {
               </p>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} className="h-14 w-14 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black">
+          <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:shrink-0">
+            <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} className="h-14 w-12 shrink-0 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black sm:w-14">
               ◀
             </button>
             <input
               type="month"
               value={month}
               onChange={(event) => event.target.value && setMonth(event.target.value)}
-              className="h-14 w-72 rounded-2xl border-2 border-slate-400 bg-white px-4 text-xl font-black text-black"
+              className="h-14 min-w-0 flex-1 rounded-2xl border-2 border-slate-400 bg-white px-3 text-xl font-black text-black sm:w-72 sm:flex-none sm:px-4"
             />
-            <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} className="h-14 w-14 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black">
+            <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} className="h-14 w-12 shrink-0 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black sm:w-14">
               ▶
             </button>
           </div>

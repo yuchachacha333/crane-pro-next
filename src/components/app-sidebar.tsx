@@ -1,3 +1,6 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
 import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileText, MapPin, Receipt, ScrollText } from 'lucide-react';
 
 type NavKey = 'board' | 'quotes' | 'billing' | 'sales' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
@@ -19,8 +22,23 @@ const ITEMS: { key: NavKey; href: string; label: string; Icon: typeof Calendar }
 ];
 
 export default function AppSidebar({ active }: { active: NavKey }) {
+  const bar = useRef<HTMLElement>(null);
+
+  // スマホの横並びバーは、ページを開くたびに左端へ戻る。選んだ項目が見える位置まで動かす
+  useEffect(() => {
+    const aside = bar.current;
+    const current = aside?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!aside || !current) return;
+    if (aside.scrollWidth <= aside.clientWidth) return;
+    const target = current.offsetLeft - (aside.clientWidth - current.offsetWidth) / 2;
+    aside.scrollLeft = Math.max(0, target);
+  }, [active]);
+
   return (
-    <aside className="flex md:flex-col md:w-14 xl:w-60 bg-[#121826] text-slate-100 p-2 md:px-1.5 xl:p-4 shrink-0 md:sticky md:top-0 md:h-screen overflow-x-auto">
+    <aside
+      ref={bar}
+      className="relative flex md:flex-col md:w-14 xl:w-60 bg-[#121826] text-slate-100 p-2 md:px-1.5 xl:p-4 shrink-0 md:sticky md:top-0 md:h-screen overflow-x-auto"
+    >
       <a href="/" className="hidden md:flex items-center justify-center xl:justify-start gap-3 xl:px-2 py-3 border-b border-slate-800">
         <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-amber-400 to-teal-600 flex items-center justify-center font-black text-slate-950 shadow">
           CP
@@ -38,6 +56,7 @@ export default function AppSidebar({ active }: { active: NavKey }) {
             href={href}
             title={label}
             aria-label={label}
+            aria-current={active === key ? 'page' : undefined}
             className={`${itemClass} ${active === key ? 'bg-teal-600/20 text-teal-300 font-bold' : 'text-slate-300 hover:bg-slate-800/70'}`}
           >
             <Icon className="w-4 h-4 md:w-5 md:h-5 xl:w-4 xl:h-4 shrink-0" />

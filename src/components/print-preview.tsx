@@ -25,6 +25,7 @@ export type PrintJob = {
   notes: string;
   request_notes?: string;
   is_cancelled: boolean;
+  is_day_off?: boolean;
   unit_price?: number | null;
   total_sales_amount?: number | null;
   shift_type?: string;
@@ -179,6 +180,13 @@ function siteAddress(job: PrintJob, sites: SiteHit[]) {
   return hit?.address || '';
 }
 
+function boardPrintNote(job: PrintJob) {
+  const notes = String(job.notes || '');
+  const request = String(job.request_notes || '').trim();
+  if (request && notes.trim() === request) return '';
+  return notes;
+}
+
 function formValues(job: PrintJob, sites: SiteHit[]) {
   let machine = job.requested_model || '';
   if (!machine && job.assigned_product && job.assigned_product !== '庸車') machine = job.assigned_product;
@@ -192,7 +200,7 @@ function formValues(job: PrintJob, sites: SiteHit[]) {
     現場住所: siteAddress(job, sites),
     担当者: String(job.contact_name || '').replace(/様$/, '').trim(),
     携帯電話: job.contact_tel || '',
-    備考: String(job.notes || '').trim() || String(job.request_notes || '').trim(),
+    備考: String(job.request_notes || '').trim(),
     庸車: job.supplier_name || '',
   };
 }
@@ -368,6 +376,8 @@ function FormPage({
       setBoxes(next);
       const imgs = [...root.querySelectorAll('img')];
       const rootR = root.getBoundingClientRect();
+      // スマホでは版面ごと縮小表示されるので、画面上の寸法を元の大きさに戻して測る
+      const shrink = root.offsetWidth > 0 && rootR.width > 0 ? rootR.width / root.offsetWidth : 1;
       const imageIndexes = (layout.drawings || []).flatMap((item, index) => (item.kind === 'image' ? [index] : []));
       const nudged: Record<number, number> = {};
       imgs.forEach((img, ordinal) => {
@@ -383,8 +393,8 @@ function FormPage({
           const range = document.createRange();
           range.selectNodeContents(raw);
           for (const rect of range.getClientRects()) {
-            if (rect.width < 24) continue;
-            const gap = ir.left - rect.right;
+            if (rect.width / shrink < 24) continue;
+            const gap = (ir.left - rect.right) / shrink;
             const beside = rect.top < ir.top + ir.height * 0.4 && rect.bottom > ir.top + 2;
             if (!beside || gap > 90 || gap < -24) continue;
             if (rect.top < nameTop) {
@@ -394,7 +404,7 @@ function FormPage({
           }
         }
         if (nameRight > 0 && rootR.width) {
-          nudged[drawingIndex] = (nameRight - 16 - rootR.left) / rootR.width;
+          nudged[drawingIndex] = ((nameRight - rootR.left) / shrink - 16) / root.offsetWidth;
         }
       });
       setImageLeft((prev) => {
@@ -625,11 +635,11 @@ function BoardPage({ layout, jobs, date }: { layout: SheetLayout; jobs: PrintJob
   });
   const mapped = ordered.map((job) => ({
     customer: plainName(job.customer_name),
-    site: plainName(job.site_name),
+    site: job.is_day_off ? '休み' : plainName(job.site_name),
     machine: plainName(job.requested_model || (job.assigned_product !== '庸車' ? job.assigned_product : '')),
     who: plainName(job.operator_name || job.supplier_name || ''),
     time: clockLabel(job.entry_time),
-    note: plainName(job.notes),
+    note: plainName(boardPrintNote(job)),
     cancelled: job.is_cancelled,
   }));
   let fields: string[] = [];

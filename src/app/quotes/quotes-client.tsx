@@ -629,6 +629,16 @@ export default function QuotesClient() {
                 className="mt-1 h-11 w-full rounded-lg border border-slate-300 px-2 text-sm font-bold lg:h-9"
               />
             </label>
+            <label className="block text-sm font-black">
+              備考
+              <textarea
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                rows={3}
+                placeholder="見積書のいちばん下の備考欄に入ります"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm font-bold"
+              />
+            </label>
             </div>
             <div>
 
@@ -721,17 +731,6 @@ export default function QuotesClient() {
               行を追加
             </button>
           </div>
-
-          <label className="mt-2 block text-sm font-black">
-            備考
-            <textarea
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              rows={3}
-              placeholder="見積書のいちばん下の備考欄に入ります"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm font-bold"
-            />
-          </label>
             </div>
           </div>
           <button

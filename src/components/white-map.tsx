@@ -1,12 +1,16 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { supabase } from '@/lib/supabase';
 import { buildMapPdfFile, downloadMapWord, FRAME_H_MM, FRAME_W_MM, shareFile } from '@/lib/map-word';
 
 type Props = {
   address: string;
   date: string;
   siteName: string;
+  siteId?: string;
+  savedPoint?: { lat: number; lng: number };
+  onSaved?: (siteId: string, point: { lat: number; lng: number } | null) => void;
   onClose: () => void;
 };
 
@@ -50,6 +54,8 @@ function TileMap({
   onChange: (next: View) => void;
 }) {
   const drag = useRef<{ x: number; y: number } | null>(null);
+  const touches = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef(0);
   const tileZoom = Math.min(MAX_TILE_ZOOM, Math.max(0, Math.floor(view.zoom)));
   const ratio = 2 ** (view.zoom - tileZoom);
   const tileSize = TILE * ratio;
@@ -98,19 +104,44 @@ function TileMap({
       style={{ cursor: 'grab' }}
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId);
+        touches.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        pinch.current = 0;
         drag.current = { x: event.clientX, y: event.clientY };
       }}
       onPointerMove={(event) => {
+        if (touches.current.has(event.pointerId)) {
+          touches.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        }
+        // 2本指は拡大縮小（指の真ん中を基準に、地図を拡大する）
+        if (touches.current.size >= 2) {
+          const [a, b] = [...touches.current.values()];
+          const dist = Math.hypot(a.x - b.x, a.y - b.y);
+          if (pinch.current > 0 && dist > 0) {
+            const box = event.currentTarget.getBoundingClientRect();
+            zoomAt(
+              view.zoom + Math.log2(dist / pinch.current),
+              (a.x + b.x) / 2 - box.left,
+              (a.y + b.y) / 2 - box.top
+            );
+          }
+          pinch.current = dist;
+          drag.current = null;
+          return;
+        }
         if (!drag.current) return;
         const dx = event.clientX - drag.current.x;
         const dy = event.clientY - drag.current.y;
         drag.current = { x: event.clientX, y: event.clientY };
         onChange({ ...fromWorld(here.x - dx, here.y - dy, view.zoom), zoom: view.zoom });
       }}
-      onPointerUp={() => {
+      onPointerUp={(event) => {
+        touches.current.delete(event.pointerId);
+        pinch.current = 0;
         drag.current = null;
       }}
-      onPointerCancel={() => {
+      onPointerCancel={(event) => {
+        touches.current.delete(event.pointerId);
+        pinch.current = 0;
         drag.current = null;
       }}
       onWheel={(event) => {
@@ -137,7 +168,7 @@ function TileMap({
       ))}
       <div
         className="pointer-events-none absolute rounded-full bg-black"
-        style={{ left: pinLeft - 9, top: pinTop - 9, width: 18, height: 18, boxShadow: '0 0 0 3px #fff' }}
+        style={{ left: pinLeft - 6, top: pinTop - 6, width: 12, height: 12, boxShadow: '0 0 0 2px #fff' }}
       />
       <div className="absolute right-3 top-3 flex flex-col gap-2">
         {[
@@ -160,12 +191,12 @@ function TileMap({
   );
 }
 
-export default function WhiteMapDialog({ address, date, siteName, onClose }: Props) {
+export default function WhiteMapDialog({ address, date, siteName, siteId, savedPoint, onSaved, onClose }: Props) {
+  const [fixing, setFixing] = useState(false);
   const mapRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
   const [mapSize, setMapSize] = useState({ width: 0, height: 0 });
-  const [src, setSrc] = useState('');
   const [place, setPlace] = useState('');
   const [point, setPoint] = useState<Point | null>(null);
   const [status, setStatus] = useState('住所を探しています');
@@ -186,9 +217,15 @@ export default function WhiteMapDialog({ address, date, siteName, onClose }: Pro
     let cancelled = false;
     setPoint(null);
     setView(null);
-    setSrc('');
 
     async function load() {
+      if (savedPoint) {
+        setPlace(address);
+        setPoint({ lat: savedPoint.lat, lng: savedPoint.lng });
+        setView({ lat: savedPoint.lat, lng: savedPoint.lng, zoom: 17 });
+        setStatus(address);
+        return;
+      }
       const response = await fetch(`/api/geocode?q=${encodeURIComponent(address)}`);
       const found = (await response.json()) as Geocode;
       if (cancelled) return;
@@ -196,10 +233,6 @@ export default function WhiteMapDialog({ address, date, siteName, onClose }: Pro
         setStatus('この住所の位置が見つかりませんでした');
         return;
       }
-      const cond = encodeURIComponent('action:place;maptype:twoTones');
-      setSrc(
-        `https://map.yahoo.co.jp/embedmap/V3/embedmap?lat=${found.lat}&lon=${found.lng}&zoom=17&cond=${cond}&width=1600&height=1200`
-      );
       const label = found.label || address;
       setPlace(label);
       setPoint({ lat: found.lat, lng: found.lng });
@@ -247,7 +280,7 @@ export default function WhiteMapDialog({ address, date, siteName, onClose }: Pro
     const observer = new ResizeObserver(fit);
     observer.observe(map);
     return () => observer.disconnect();
-  }, [phone, src]);
+  }, [phone]);
 
   async function mapPng() {
     const sheet = frameRef.current;
@@ -318,6 +351,42 @@ export default function WhiteMapDialog({ address, date, siteName, onClose }: Pro
     }
   }
 
+  async function fixPin() {
+    if (!view) return;
+    const next = { lat: view.lat, lng: view.lng };
+    setPoint(next);
+    setFixing(false);
+    if (!siteId) {
+      setStatus('ピンを動かしました（現場マスタに無いので保存はしていません）');
+      return;
+    }
+    const { error } = await supabase.from('sites').update({ latitude: next.lat, longitude: next.lng }).eq('id', siteId);
+    if (error) {
+      setStatus('ピンは動かしましたが、保存できませんでした');
+      return;
+    }
+    onSaved?.(siteId, next);
+    setStatus('ピンの位置を現場マスタに保存しました');
+  }
+
+  // 保存した位置が違っていたときに、保存を消して住所から出し直す
+  async function resetPin() {
+    setStatus('住所から位置を出し直しています');
+    const response = await fetch(`/api/geocode?q=${encodeURIComponent(address)}`);
+    const found = (await response.json()) as Geocode;
+    if (found.lat == null || found.lng == null) {
+      setStatus('この住所の位置が見つかりませんでした');
+      return;
+    }
+    setPoint({ lat: found.lat, lng: found.lng });
+    setView({ lat: found.lat, lng: found.lng, zoom: 17 });
+    if (siteId) {
+      await supabase.from('sites').update({ latitude: null, longitude: null }).eq('id', siteId);
+      onSaved?.(siteId, null);
+    }
+    setStatus('住所の位置に戻しました（保存した位置は消しました）');
+  }
+
   async function saveMap() {
     if (saving) return;
     setSaving(true);
@@ -371,17 +440,63 @@ export default function WhiteMapDialog({ address, date, siteName, onClose }: Pro
         <div className="flex min-h-0 flex-1 flex-col bg-white">
           <p className="shrink-0 border-b border-slate-200 px-4 py-2 text-lg font-black text-black">{address}</p>
           <div ref={mapRef} className="relative min-h-0 flex-1 overflow-hidden bg-white">
-            {src && layoutReady && phone ? (
-              <iframe
-                title={`${address}のヤフー地図`}
-                src={src}
-                style={{ filter: 'grayscale(1) contrast(1.7) brightness(0.92)' }}
-                className="absolute -left-[260px] -top-[150px] h-[calc(100%+150px)] w-[calc(100%+260px)]"
-              />
-            ) : null}
-            {layoutReady && !phone && view && point ? (
+            {layoutReady && view && point ? (
               <TileMap view={view} size={mapSize} pin={point} onChange={setView} />
             ) : null}
+            {fixing ? (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="h-8 w-8 rounded-full border-2 border-rose-600" />
+                <div className="absolute h-px w-12 bg-rose-600" />
+                <div className="absolute h-12 w-px bg-rose-600" />
+              </div>
+            ) : null}
+            <div className="absolute bottom-3 left-3 flex gap-2">
+              {fixing ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void fixPin()}
+                    className="h-11 rounded-xl bg-rose-700 px-4 font-black text-white"
+                  >
+                    赤い十字の位置に決定
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFixing(false)}
+                    className="h-11 rounded-xl border-2 border-slate-700 bg-white px-3 font-black text-black"
+                  >
+                    やめる
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setFixing(true)}
+                    disabled={!view}
+                    className="h-11 rounded-xl border-2 border-slate-700 bg-white px-3 font-black text-black disabled:opacity-40"
+                  >
+                    ピンの位置を直す
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => point && setView((current) => (current ? { ...current, lat: point.lat, lng: point.lng } : current))}
+                    disabled={!point}
+                    className="h-11 rounded-xl border-2 border-slate-700 bg-white px-3 font-black text-black disabled:opacity-40"
+                  >
+                    ピンへ戻る
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void resetPin()}
+                    disabled={!view}
+                    className="h-11 rounded-xl border-2 border-slate-700 bg-white px-3 font-black text-black disabled:opacity-40"
+                  >
+                    住所の位置に戻す
+                  </button>
+                </>
+              )}
+            </div>
             {layoutReady && !phone ? (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div

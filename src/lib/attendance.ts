@@ -61,6 +61,7 @@ export type AttendanceJob = {
   operator_name?: string | null;
   supplier_name?: string | null;
   is_cancelled?: boolean | null;
+  is_day_off?: boolean | null;
   shift_type?: string | null;
   start_time?: string | null;
   end_time?: string | null;
@@ -161,7 +162,7 @@ function roundHours(value: number) {
 
 /** 自社オペレーターの配車。キャンセルと、オペレーターが空の庸車は除く。 */
 export function isEmployeeJob(job: AttendanceJob) {
-  if (job.is_cancelled) return false;
+  if (job.is_cancelled || job.is_day_off) return false;
   const name = text(job.operator_name);
   const code = text(job.operator_code);
   if (!name && !code) return false;
