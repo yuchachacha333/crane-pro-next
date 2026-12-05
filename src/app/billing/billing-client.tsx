@@ -9,7 +9,7 @@ import { billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
 import { isSumitomoCustomer, type InvoiceLine, type SumitomoLine } from '@/lib/invoice-sheet';
-import { invoiceTemplateFor } from '@/lib/invoice-templates';
+import { invoiceTemplateFor, isSatsumaCustomer } from '@/lib/invoice-templates';
 import type { SheetLayout } from '@/lib/sheet-layout';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
@@ -392,7 +392,7 @@ export default function BillingClient() {
       group.jobs.sort((a, b) => a.work_date.localeCompare(b.work_date) || (a.start_time || '').localeCompare(b.start_time || ''));
       for (const job of group.jobs) {
         const jobCode = String(job.client_job_code || '').trim();
-        const name = job.site_name || '現場未入力';
+        const name = String(job.site_name || '').trim() || '現場未入力';
         const key = byJobCode ? jobCode || `未入力:${name}` : name;
         const site = sites.get(key) ?? { name, jobCode: byJobCode ? jobCode : '', amount: 0, jobs: [] };
         if (byJobCode && name && !site.name.split('、').includes(name)) {
@@ -489,9 +489,14 @@ export default function BillingClient() {
     return line.unit || extraUnits[line.name] || '';
   }
 
-  async function loadTemplateLayouts(group: Group) {
+  function bySite(group: { name: string; code: string }) {
+    return isSumitomoCustomer(group.code) || isSatsumaCustomer(group.name, group.code);
+  }
+
+  async function loadTemplateLayouts(group: Group, siteName?: string) {
     if (!period) throw new Error('対象期間がありません');
     const params = new URLSearchParams({ code: group.code, start: period.start, end: period.end });
+    if (siteName) params.set('site', siteName);
     const response = await fetch(`/api/invoices/layout?${params}`);
     if (!response.ok) {
       const body = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -592,17 +597,17 @@ export default function BillingClient() {
     );
   }
 
-  async function printTemplate(group: Group) {
-    issueTarget.current = { code: group.code, jobKey: '' };
+  async function printTemplate(group: Group, site?: SiteGroup) {
+    issueTarget.current = { code: group.code, jobKey: site ? siteJobKey(site) : '' };
     if (!period || pdfLock.current) return;
     pdfLock.current = true;
     setPdfMode('print');
     setError('');
     setNotice('');
     try {
-      const { layouts, xlsx } = await loadTemplateLayouts(group);
+      const { layouts, xlsx } = await loadTemplateLayouts(group, site?.name);
       const month = Number(period.end.slice(5, 7));
-      const name = invoicePdfName(siteLabelOf(group), month);
+      const name = invoicePdfName(site?.name || siteLabelOf(group), month);
       const excelPdf = await excelPdfOf(xlsx, name);
       setSheet({ layouts, excelPdf, title: name.replace(/\.pdf$/, '') });
     } catch (err) {
@@ -613,8 +618,8 @@ export default function BillingClient() {
     }
   }
 
-  async function mailTemplate(group: Group) {
-    issueTarget.current = { code: group.code, jobKey: '' };
+  async function mailTemplate(group: Group, site?: SiteGroup) {
+    issueTarget.current = { code: group.code, jobKey: site ? siteJobKey(site) : '' };
     if (!period || pdfLock.current) return;
     const popup = window.open('about:blank', '_blank');
     pdfLock.current = true;
@@ -622,9 +627,9 @@ export default function BillingClient() {
     setError('');
     setNotice('');
     try {
-      const { layouts, staff, email, xlsx } = await loadTemplateLayouts(group);
+      const { layouts, staff, email, xlsx } = await loadTemplateLayouts(group, site?.name);
       const month = Number(period.end.slice(5, 7));
-      const mail = satsumaMail(staff, siteLabelOf(group), month);
+      const mail = satsumaMail(staff, site?.name || siteLabelOf(group), month);
       const gmail = new URL('https://mail.google.com/mail/');
       gmail.searchParams.set('view', 'cm');
       gmail.searchParams.set('fs', '1');
@@ -923,6 +928,8 @@ export default function BillingClient() {
             <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100">
               {isSumitomoCustomer(selected.code) ? (
                 <p className="text-xs font-bold text-slate-600">先頭の「この工事の請求書」から、工事コードごとに印刷します。</p>
+              ) : isSatsumaCustomer(selected.name, selected.code) ? (
+                <p className="text-xs font-bold text-slate-600">現場ごとの「この現場の請求書」から印刷します。件名は現場名です。</p>
               ) : invoiceTemplateFor(selected.name, selected.code) ? (
                 <>
                   <button
@@ -962,7 +969,7 @@ export default function BillingClient() {
               <h2 className="text-xl font-extrabold">{selected.name}</h2>
               {selected.address && <p className="text-sm font-bold text-slate-600">{selected.address}</p>}
               <p className="text-sm font-bold text-slate-500">
-                {isSumitomoCustomer(selected.code) ? '工事コード別の請求' : detail?.mode === 'site' ? '現場別請求明細' : '請求明細'}　{selected.jobs.length}件　{amountLabel(selected)}
+                {isSumitomoCustomer(selected.code) ? '工事コード別の請求' : isSatsumaCustomer(selected.name, selected.code) || detail?.mode === 'site' ? '現場別の請求' : '請求明細'}　{selected.jobs.length}件　{amountLabel(selected)}
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -980,7 +987,7 @@ export default function BillingClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {detail?.mode === 'site'
+                  {detail?.mode === 'site' || isSatsumaCustomer(selected.name, selected.code)
                     ? selected.sites.map((site, index) => (
                         <React.Fragment key={`${site.jobCode}:${site.name}:${index}`}>
                           <tr className="border-t-2 border-slate-300 bg-slate-100">
@@ -993,6 +1000,26 @@ export default function BillingClient() {
                                 >
                                   この工事の請求書
                                 </button>
+                              )}
+                              {isSatsumaCustomer(selected.name, selected.code) && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={pdfMode !== null}
+                                    onClick={() => printTemplate(selected, site)}
+                                    className="mr-2 h-8 rounded-lg bg-slate-900 px-3 text-xs font-extrabold text-white disabled:opacity-60"
+                                  >
+                                    この現場の請求書
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={pdfMode !== null}
+                                    onClick={() => mailTemplate(selected, site)}
+                                    className="mr-3 h-8 rounded-lg bg-teal-700 px-3 text-xs font-extrabold text-white disabled:opacity-60"
+                                  >
+                                    Gmail
+                                  </button>
+                                </>
                               )}
                               {siteHeading(site)}
                             </td>
@@ -1021,7 +1048,7 @@ export default function BillingClient() {
           </section>
         ) : (
           <div className="space-y-3">
-            {onlyOpen && groups.every((group) => (isSumitomoCustomer(group.code) ? group.sites.every((site) => isIssued(group.code, siteJobKey(site))) : isIssued(group.code, ''))) && groups.length > 0 && (
+            {onlyOpen && groups.every((group) => (bySite(group) ? group.sites.every((site) => isIssued(group.code, siteJobKey(site))) : isIssued(group.code, ''))) && groups.length > 0 && (
               <p className="rounded-2xl border border-slate-200 bg-white p-6 text-sm font-bold text-slate-600">
                 この締めの請求書は、すべて出し終わっています。
               </p>
@@ -1030,7 +1057,7 @@ export default function BillingClient() {
               .filter((group) =>
                 !onlyOpen
                   ? true
-                  : isSumitomoCustomer(group.code)
+                  : bySite(group)
                     ? group.sites.some((site) => !isIssued(group.code, siteJobKey(site)))
                     : !isIssued(group.code, '')
               )
@@ -1040,24 +1067,25 @@ export default function BillingClient() {
                   <div className="min-w-0 flex-1 basis-56">
                     <div className="flex flex-wrap items-center gap-2 text-lg font-black leading-tight">
                       {group.name}
-                      {!isSumitomoCustomer(group.code) ? issueBadge(group.code, '') : null}
+                      {!bySite(group) ? issueBadge(group.code, '') : null}
                     </div>
                     {group.address && <div className="mt-0.5 text-xs font-bold text-slate-500">{group.address}</div>}
                     <div className="mt-1 text-sm font-bold text-slate-600">
                       {group.jobs.length}件
-                      {isSumitomoCustomer(group.code) ? `　${group.sites.length}工事` : ''}　
+                      {isSumitomoCustomer(group.code) ? `　${group.sites.length}工事` : ''}
+                      {isSatsumaCustomer(group.name, group.code) ? `　${group.sites.length}現場` : ''}　
                       <span className="font-black text-slate-900">{amountLabel(group)}</span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setDetail({ code: group.code, mode: isSumitomoCustomer(group.code) ? 'site' : 'flat' })}
+                      onClick={() => setDetail({ code: group.code, mode: bySite(group) ? 'site' : 'flat' })}
                       className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold text-slate-800 hover:bg-slate-50"
                     >
-                      {isSumitomoCustomer(group.code) ? '工事別の請求明細' : '請求明細'}
+                      {isSumitomoCustomer(group.code) ? '工事別の請求明細' : isSatsumaCustomer(group.name, group.code) ? '現場別の請求明細' : '請求明細'}
                     </button>
-                    {!isSumitomoCustomer(group.code) && (
+                    {!bySite(group) && (
                       <button
                         type="button"
                         onClick={() => setDetail({ code: group.code, mode: 'site' })}
@@ -1066,7 +1094,7 @@ export default function BillingClient() {
                         現場別請求明細
                       </button>
                     )}
-                    {!isSumitomoCustomer(group.code) && invoiceTemplateFor(group.name, group.code) ? (
+                    {!bySite(group) && invoiceTemplateFor(group.name, group.code) ? (
                       <>
                         <button
                           type="button"
@@ -1085,7 +1113,7 @@ export default function BillingClient() {
                           {pdfMode === 'mail' ? '作成しています' : 'Gmailで開く'}
                         </button>
                       </>
-                    ) : !isSumitomoCustomer(group.code) ? (
+                    ) : !bySite(group) ? (
                       <button
                         type="button"
                         onClick={() => openInvoice(group)}
@@ -1096,6 +1124,41 @@ export default function BillingClient() {
                     ) : null}
                   </div>
                 </div>
+                {isSatsumaCustomer(group.name, group.code) && (
+                  <ul className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50">
+                    {group.sites.map((site, index) => {
+                      const done = isIssued(group.code, siteJobKey(site));
+                      if (onlyOpen && done) return null;
+                      return (
+                        <li key={`${site.name}:${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+                          <span className="min-w-0 flex-1 basis-44 text-sm font-bold text-slate-900">{site.name}</span>
+                          <span className="w-24 shrink-0 text-right text-sm font-black tabular-nums text-slate-900">{money(site.amount)}</span>
+                          {issueBadge(group.code, siteJobKey(site)) ? (
+                            <span className="flex w-full shrink-0 items-center sm:w-44">{issueBadge(group.code, siteJobKey(site))}</span>
+                          ) : (
+                            <span className="hidden w-44 shrink-0 sm:block" />
+                          )}
+                          <button
+                            type="button"
+                            disabled={pdfMode !== null}
+                            onClick={() => printTemplate(group, site)}
+                            className={`h-9 shrink-0 rounded-lg px-3 text-sm font-extrabold disabled:opacity-60 ${done ? 'border-2 border-slate-900 bg-white text-slate-900' : 'bg-slate-900 text-white'}`}
+                          >
+                            {done ? '再度出す' : '請求書'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pdfMode !== null}
+                            onClick={() => mailTemplate(group, site)}
+                            className="h-9 shrink-0 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+                          >
+                            Gmail
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
                 {isSumitomoCustomer(group.code) && (
                   <ul className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50">
                     {group.sites.map((site, index) => {

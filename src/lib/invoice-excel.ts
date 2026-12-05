@@ -3,7 +3,8 @@ import path from 'path';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { excelSerial, fitMoney, fitText, shortDate, taxOf, yenText } from '@/lib/invoice-fit';
-import type { InvoiceDraft, InvoiceLine, InvoiceTemplate } from '@/lib/invoice-templates';
+import { paginateRows, rowsForLines, type InvoiceSheetRow } from '@/lib/invoice-lines';
+import type { InvoiceDraft, InvoiceTemplate } from '@/lib/invoice-templates';
 
 function templatePath(fileName: string) {
   return path.join(process.cwd(), 'templates', fileName);
@@ -36,44 +37,41 @@ function writeMoney(sheet: ExcelJS.Worksheet, address: string, value: number, ma
   cell.alignment = { ...(cell.alignment ?? {}), horizontal: 'right', vertical: 'middle', wrapText: false };
 }
 
-function descriptionOf(line: InvoiceLine) {
-  return [line.site, line.machine].filter(Boolean).join(' ');
+function writeWrapped(sheet: ExcelJS.Worksheet, address: string, text: string) {
+  if (!text) return;
+  const cell = sheet.getCell(address);
+  cell.value = text;
+  cell.alignment = {
+    horizontal: 'left',
+    vertical: 'middle',
+    wrapText: text.includes('\n'),
+    shrinkToFit: !text.includes('\n'),
+  };
 }
 
-function fillLines(sheet: ExcelJS.Worksheet, template: InvoiceTemplate, lines: InvoiceLine[]) {
+function fillLines(sheet: ExcelJS.Worksheet, template: InvoiceTemplate, lines: InvoiceSheetRow[]) {
   const { startRow, columns } = template.lines;
   lines.forEach((line, index) => {
     const row = startRow + index;
-    if (columns.date) {
+    if (columns.date && line.date) {
       writeText(sheet, `${columns.date.column}${row}`, fitText(shortDate(line.date), columns.date.maxChars));
     }
     if (columns.description) {
-      writeText(
-        sheet,
-        `${columns.description.column}${row}`,
-        fitText(descriptionOf(line), columns.description.maxChars)
-      );
+      writeWrapped(sheet, `${columns.description.column}${row}`, line.description);
     }
-    if (columns.site) writeText(sheet, `${columns.site.column}${row}`, fitText(line.site, columns.site.maxChars));
-    if (columns.machine) {
-      writeText(sheet, `${columns.machine.column}${row}`, fitText(line.machine, columns.machine.maxChars));
-    }
-    if (columns.qty && line.qty != null) {
-      sheet.getCell(`${columns.qty.column}${row}`).value = fitMoney(line.qty, columns.qty.maxDigits, '数量');
-    }
-    if (columns.price && line.price != null) {
-      sheet.getCell(`${columns.price.column}${row}`).value = fitMoney(line.price, columns.price.maxDigits, '単価');
-    }
-    if (columns.amount) {
+    if (columns.amount && line.amount != null) {
       writeMoney(sheet, `${columns.amount.column}${row}`, line.amount, columns.amount.maxDigits, '金額');
     }
-    if (columns.note) writeText(sheet, `${columns.note.column}${row}`, fitText(line.note, columns.note.maxChars));
+    if (columns.note && line.note) {
+      writeText(sheet, `${columns.note.column}${row}`, fitText(line.note, columns.note.maxChars));
+    }
   });
 }
 
-async function fillPage(template: InvoiceTemplate, draft: InvoiceDraft, lines: InvoiceLine[]) {
+async function fillPage(template: InvoiceTemplate, draft: InvoiceDraft, lines: InvoiceSheetRow[]) {
   const { workbook, sheet } = await loadSheet(template);
   const cells = template.cells;
+  // 2枚目以降も、請求金額はこの請求書の全明細の合計
   const net = draft.lines.reduce((sum, line) => sum + line.amount, 0);
   const tax = taxOf(net);
   const gross = net + tax;
@@ -84,7 +82,11 @@ async function fillPage(template: InvoiceTemplate, draft: InvoiceDraft, lines: I
   }
   if (cells.issueDate) sheet.getCell(cells.issueDate.cell).value = excelSerial(draft.issueDate);
   if (cells.period) writeText(sheet, cells.period.cell, fitText(draft.periodLabel, cells.period.maxChars));
-  if (cells.projectName) writeText(sheet, cells.projectName.cell, fitText(draft.projectName, cells.projectName.maxChars));
+  if (cells.projectName) {
+    const cell = sheet.getCell(cells.projectName.cell);
+    cell.value = String(draft.projectName || '').trim();
+    cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false, shrinkToFit: true };
+  }
   if (cells.staffName && draft.staffName) {
     const person = draft.staffName.replace(/様$/, '').trim();
     const cell = sheet.getCell(cells.staffName.cell);
@@ -211,13 +213,9 @@ async function combinePages(buffers: Buffer[], printArea: string) {
 }
 
 export async function buildInvoiceXlsx(template: InvoiceTemplate, draft: InvoiceDraft) {
-  const size = template.lines.pageSize;
-  const pages: InvoiceLine[][] = [];
-  for (let index = 0; index < draft.lines.length; index += size) pages.push(draft.lines.slice(index, index + size));
-  if (pages.length === 0) pages.push([]);
+  const width = template.lines.columns.description?.maxChars ?? 18;
+  const pages = paginateRows(rowsForLines(draft.lines, width), template.lines.pageSize);
   const buffers: Buffer[] = [];
-  for (let page = 0; page < pages.length; page += 1) {
-    buffers.push(await fillPage(template, draft, pages[page]));
-  }
+  for (const page of pages) buffers.push(await fillPage(template, draft, page));
   return combinePages(buffers, '$A1:$N43');
 }

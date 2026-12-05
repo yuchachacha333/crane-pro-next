@@ -46,7 +46,17 @@ function staffNameOf(jobs: JobRow[], fallback: string) {
   return picked || fallback.replace(/様$/, '').trim();
 }
 
-export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string, start: string, end: string): Promise<InvoiceDraft> {
+function siteLabel(name: string | null | undefined) {
+  return String(name || '').trim() || '現場未入力';
+}
+
+export async function loadInvoiceDraft(
+  _template: InvoiceTemplate,
+  code: string,
+  start: string,
+  end: string,
+  siteName?: string
+): Promise<InvoiceDraft> {
   const companyId = await getDefaultCompanyId();
   type CustomerRow = { code?: string | null; name?: string | null; sales_staff_name?: string | null };
   const withStaff = await supabase.from('customers').select('code, name, sales_staff_name').eq('company_id', companyId);
@@ -99,8 +109,10 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
       .lte('work_date', end);
   }
   if (jobsRes.error) throw new Error(jobsRes.error.message);
+  const wantedSite = siteName == null ? '' : siteLabel(siteName);
   const jobs = ((jobsRes.data ?? []) as unknown as JobRow[])
     .filter((job) => !job.is_cancelled && !job.is_day_off && sameCode(String(job.customer_code || ''), code))
+    .filter((job) => !wantedSite || siteLabel(job.site_name) === wantedSite)
     .sort((a, b) => a.work_date.localeCompare(b.work_date) || String(a.start_time || '').localeCompare(String(b.start_time || '')));
 
   const modelRes = await supabase
@@ -163,7 +175,7 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
     for (const extra of extraLines) {
       lines.push({
         date: job.work_date,
-        site: '',
+        site: String(job.site_name || ''),
         machine: extra.name,
         qty: null,
         price: null,
@@ -173,7 +185,7 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
     }
   }
 
-  const sites = [...new Set(jobs.map((job) => String(job.site_name || '').trim()).filter(Boolean))];
+  const sites = [...new Set(jobs.map((job) => siteLabel(job.site_name)))];
   const staffName = staffNameOf(jobs, String(named.sales_staff_name || ''));
   let staffEmail = '';
   const contactRes = await supabase
@@ -192,7 +204,7 @@ export async function loadInvoiceDraft(_template: InvoiceTemplate, code: string,
     customerName: String(named.name || ''),
     issueDate: end,
     periodLabel: `${start}〜${end}`,
-    projectName: sites.length === 1 ? sites[0] : sites.length > 1 ? '明細記載のとおり' : '',
+    projectName: wantedSite || (sites.length === 1 ? sites[0] : sites.length > 1 ? '明細記載のとおり' : ''),
     staffName,
     staffEmail,
     lines,

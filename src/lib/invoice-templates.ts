@@ -96,6 +96,10 @@ function sameCode(left: string, right: string) {
   return /^\d+$/.test(left) && /^\d+$/.test(right) && Number(left) === Number(right);
 }
 
+export function isSatsumaCustomer(name: string, code: string) {
+  return invoiceTemplateFor(name, code)?.id === 'satsuma';
+}
+
 export function invoiceTemplateFor(name: string, code: string): InvoiceTemplate | undefined {
   return INVOICE_TEMPLATES.find((template) => {
     const codes = template.match.codes ?? [];

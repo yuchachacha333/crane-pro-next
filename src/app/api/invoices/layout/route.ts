@@ -17,6 +17,7 @@ export async function GET(request: Request) {
   const code = (url.searchParams.get('code') || '').trim();
   const start = url.searchParams.get('start') || '';
   const end = url.searchParams.get('end') || '';
+  const site = (url.searchParams.get('site') || '').trim();
   if (!code || !/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
     return Response.json({ error: '得意先と対象期間を指定してください' }, { status: 400 });
   }
@@ -29,8 +30,11 @@ export async function GET(request: Request) {
     if (!customer) return Response.json({ error: '得意先が見つかりません' }, { status: 404 });
     const template = invoiceTemplateFor(String(customer.name || ''), code);
     if (!template) return Response.json({ error: 'この得意先の指定用紙はありません' }, { status: 404 });
+    if (template.id === 'satsuma' && !site) {
+      return Response.json({ error: '薩摩建設の請求書は現場ごとに出します。現場を指定してください' }, { status: 400 });
+    }
 
-    const draft = await loadInvoiceDraft(template, code, start, end);
+    const draft = await loadInvoiceDraft(template, code, start, end, site || undefined);
     if (draft.lines.length === 0) {
       return Response.json({ error: 'この期間の配車がありません' }, { status: 404 });
     }
