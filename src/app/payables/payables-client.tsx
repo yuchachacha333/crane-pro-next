@@ -27,7 +27,17 @@ type Row = {
   supplierCode: string;
   supplierName: string;
   purchase_amount: number | null;
+  extras: Extra[];
 };
+
+type Extra = {
+  item_name: string;
+  quantity: number;
+  unit: string;
+  unit_price: number;
+};
+
+const extraSum = (extras: Extra[]) => extras.reduce((total, e) => total + Number(e.quantity || 0) * Number(e.unit_price || 0), 0);
 
 type Check = {
   supplier_key: string;
@@ -76,6 +86,7 @@ function totalsOf(rows: Row[]) {
   for (const row of rows) {
     if (row.purchase_amount == null) missing += 1;
     else sum += row.purchase_amount;
+    sum += extraSum(row.extras);
   }
   return { sum, missing };
 }
@@ -85,7 +96,7 @@ function amountsMatch(sum: number, missing: number, invoiceTotal: number | null)
 }
 
 function diffText(sum: number, invoiceTotal: number | null) {
-  if (invoiceTotal == null) return '請求書の総額を入れると差額が出ます';
+  if (invoiceTotal == null) return '総額を入れてください';
   const diff = Math.round(invoiceTotal - sum);
   if (diff === 0) return '一致';
   if (diff > 0) return `請求書が ${money(diff)} 多い`;
@@ -170,9 +181,33 @@ export default function PayablesClient() {
             supplierCode,
             supplierName,
             purchase_amount: asAmount(job.purchase_amount),
+            extras: [] as Extra[],
           };
         })
         .filter((row) => row.supplierCode || row.supplierName);
+      // 支払付帯明細（表が無い場合は付帯なしとして扱う）
+      const byDispatch = new Map<string, Extra[]>();
+      for (let i = 0; i < nextRows.length; i += 100) {
+        const ids = nextRows.slice(i, i + 100).map((row) => row.id);
+        const extraRes = await supabase
+          .from('dispatch_purchase_extras')
+          .select('dispatch_id, item_name, quantity, unit, unit_price, sort_order')
+          .in('dispatch_id', ids)
+          .order('sort_order', { ascending: true });
+        if (extraRes.error) break;
+        for (const item of extraRes.data ?? []) {
+          const list = byDispatch.get(item.dispatch_id) ?? [];
+          list.push({
+            item_name: String(item.item_name || ''),
+            quantity: Number(item.quantity ?? 1),
+            unit: String(item.unit || ''),
+            unit_price: Number(item.unit_price ?? 0),
+          });
+          byDispatch.set(item.dispatch_id, list);
+        }
+      }
+      for (const row of nextRows) row.extras = byDispatch.get(row.id) ?? [];
+      if (cancelled) return;
       const saved = new Map<string, number | null>();
       for (const row of nextRows) saved.set(row.id, row.purchase_amount);
       savedAmounts.current = saved;
@@ -334,10 +369,66 @@ export default function PayablesClient() {
     });
   }
 
+  // 請求書の総額が未入力で、配車の仕入金額がすべて入っている仕入先は、その合計を入れた状態で見せる
+  function draftOf(group: Group) {
+    const typed = invoiceDraft[group.key];
+    if (typed !== undefined) return typed;
+    if (checks[group.key]) return '';
+    return group.missing === 0 && group.sum > 0 ? String(Math.round(group.sum)) : '';
+  }
+
   async function saveConfirmed(group: Group, confirmed: boolean) {
-    const invoiceTotal = asAmount(invoiceDraft[group.key] ?? '');
+    const invoiceTotal = asAmount(draftOf(group));
     if (confirmed && !amountsMatch(group.sum, group.missing, invoiceTotal)) return;
     await saveCheck(group, invoiceTotal, confirmed);
+  }
+
+  function editExtras(rowId: string, lines: Extra[]) {
+    const next = rowsRef.current.map((item) => (item.id === rowId ? { ...item, extras: lines } : item));
+    rowsRef.current = next;
+    setRows(next);
+  }
+
+  // 付帯明細の保存（配車の詳細の「支払付帯明細」と同じ表）
+  async function persistExtras(rowId: string) {
+    const row = rowsRef.current.find((item) => item.id === rowId);
+    if (!row) return;
+    const lines = row.extras.filter((e) => e.item_name.trim() !== '' || Number(e.unit_price || 0) !== 0);
+    await enqueue(`extras:${rowId}`, async () => {
+      const removed = await supabase.from('dispatch_purchase_extras').delete().eq('dispatch_id', rowId).eq('company_id', companyId);
+      if (removed.error) {
+        setError(removed.error.message);
+        return;
+      }
+      if (lines.length > 0) {
+        const added = await supabase.from('dispatch_purchase_extras').insert(
+          lines.map((e, idx) => ({
+            company_id: companyId,
+            dispatch_id: rowId,
+            item_name: e.item_name,
+            quantity: Number(e.quantity || 0),
+            unit: e.unit,
+            unit_price: Number(e.unit_price || 0),
+            amount: Number(e.quantity || 0) * Number(e.unit_price || 0),
+            notes: '',
+            sort_order: idx,
+          }))
+        );
+        if (added.error) {
+          setError(added.error.message);
+          return;
+        }
+      }
+      setError('');
+    });
+    const stored = checksRef.current[row.supplierKey];
+    if (!stored?.confirmed) return;
+    const siblings = rowsRef.current.filter((item) => item.supplierKey === row.supplierKey);
+    const { sum, missing } = totalsOf(siblings);
+    if (amountsMatch(sum, missing, stored.invoice_total)) return;
+    const group = groups.find((item) => item.key === row.supplierKey);
+    if (!group) return;
+    await saveCheck({ ...group, rows: siblings, sum, missing }, stored.invoice_total, false);
   }
 
   async function saveAmount(row: Row, raw: string) {
@@ -421,17 +512,17 @@ export default function PayablesClient() {
 
         <div className="space-y-3">
           {groups.map((group) => {
-            const draft = invoiceDraft[group.key] ?? '';
+            const draft = draftOf(group);
             const invoiceTotal = asAmount(draft);
             const matched = amountsMatch(group.sum, group.missing, invoiceTotal);
             const confirmed = Boolean(checks[group.key]?.confirmed) && matched;
             const isOpen = open === group.key;
-            const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : invoiceTotal == null ? '総額未入力' : '差額あり';
+            const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : invoiceTotal == null ? '総額未入力' : matched ? '金額一致・未確認' : '差額あり';
             const statusClass = confirmed ? 'bg-teal-100 text-teal-900' : 'bg-amber-100 text-amber-950';
             return (
               <section key={group.key} className={`rounded-2xl border bg-white shadow-sm ${confirmed ? 'border-teal-300' : 'border-slate-200'}`}>
-                <div className="flex flex-wrap items-end gap-3 px-4 py-3">
-                  <div className="min-w-40 flex-1">
+                <div className="grid grid-cols-2 items-end gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_10rem_11rem_8.5rem_10rem]">
+                  <div className="col-span-2 min-w-0 lg:col-span-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-lg font-black">{group.name}</h2>
                       <span className={`rounded-lg px-2 py-0.5 text-xs font-black ${statusClass}`}>{status}</span>
@@ -452,14 +543,14 @@ export default function PayablesClient() {
                         if (event.key === 'Enter') event.currentTarget.blur();
                       }}
                       placeholder="例: 480000"
-                      className="mt-1 block h-11 w-40 rounded-xl border border-slate-300 px-3 text-right text-base font-black text-black"
+                      className="mt-1 block h-11 w-full min-w-0 rounded-xl border border-slate-300 px-3 text-right text-base font-black text-black"
                     />
                   </label>
-                  <div className="min-w-36">
+                  <div className="min-w-0">
                     <div className="text-xs font-bold text-slate-600">差額</div>
                     <div className={`text-sm font-black ${matched ? 'text-teal-800' : 'text-amber-900'}`}>{diffText(group.sum, invoiceTotal)}</div>
                   </div>
-                  <label className={`flex h-11 items-center gap-2 rounded-xl border px-3 text-sm font-black ${matched ? 'border-teal-700 text-teal-900' : 'border-slate-200 text-slate-400'}`}>
+                  <label className={`flex h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-black ${matched ? 'border-teal-700 text-teal-900' : 'border-slate-200 text-slate-400'}`}>
                     <input
                       type="checkbox"
                       checked={confirmed}
@@ -472,7 +563,7 @@ export default function PayablesClient() {
                   <button
                     type="button"
                     onClick={() => setOpen(isOpen ? null : group.key)}
-                    className="h-11 rounded-xl border border-slate-300 px-3 text-sm font-black"
+                    className="h-11 w-full whitespace-nowrap rounded-xl border border-slate-300 px-3 text-sm font-black"
                   >
                     {group.missing > 0 ? `未入力 ${group.missing}件を直す` : isOpen ? '明細を閉じる' : '明細'}
                   </button>
@@ -486,7 +577,7 @@ export default function PayablesClient() {
                           <th className={th}>得意先</th>
                           <th className={th}>現場</th>
                           <th className={th}>機種</th>
-                          <th className={`${th} text-right`}>仕入金額（税抜）</th>
+                          <th className={`${th} text-right`}>基本の仕入金額（税抜）</th>
                           <th className={th}>配車</th>
                         </tr>
                       </thead>
@@ -495,7 +586,8 @@ export default function PayablesClient() {
                           const back = `/payables?month=${month}`;
                           const href = `/?job=${encodeURIComponent(row.id)}&date=${row.work_date}&tab=hire&back=${encodeURIComponent(back)}`;
                           return (
-                            <tr key={row.id} className="bg-white">
+                          <React.Fragment key={row.id}>
+                            <tr className="bg-white">
                               <td className={`${td} whitespace-nowrap font-black`}>{formatJapaneseMonthDay(row.work_date)}</td>
                               <td className={`${td} font-bold`}>{row.customer_name || '—'}</td>
                               <td className={`${td} font-bold`}>{row.site_name || '現場未入力'}</td>
@@ -526,6 +618,83 @@ export default function PayablesClient() {
                                 </a>
                               </td>
                             </tr>
+                            <tr className="bg-slate-50">
+                              <td colSpan={6} className="border border-slate-300 px-3 py-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-xs font-extrabold text-slate-700">
+                                    支払付帯（残業・鉄板・高速代など）　この配車の支払合計 {money((row.purchase_amount ?? 0) + extraSum(row.extras))}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => editExtras(row.id, [...row.extras, { item_name: '', quantity: 1, unit: '', unit_price: 0 }])}
+                                    className="text-xs font-bold text-teal-700 hover:underline"
+                                  >
+                                    + 付帯を追加
+                                  </button>
+                                </div>
+                                {row.extras.map((line, i) => {
+                                  const update = (patch: Partial<Extra>) =>
+                                    editExtras(row.id, row.extras.map((item, idx) => (idx === i ? { ...item, ...patch } : item)));
+                                  const onKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+                                    if (event.key === 'Enter') event.currentTarget.blur();
+                                  };
+                                  const field = 'h-9 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-bold';
+                                  return (
+                                    <div key={i} className="mt-2 grid grid-cols-[minmax(0,1fr)_4.5rem_4rem_6.5rem_7rem_2rem] items-center gap-2">
+                                      <input
+                                        value={line.item_name}
+                                        placeholder="項目名（例: 残業代）"
+                                        onChange={(event) => update({ item_name: event.target.value })}
+                                        onBlur={() => void persistExtras(row.id)}
+                                        onKeyDown={onKey}
+                                        className={field}
+                                      />
+                                      <input
+                                        type="number"
+                                        value={line.quantity}
+                                        placeholder="数量"
+                                        onChange={(event) => update({ quantity: Number(event.target.value) })}
+                                        onBlur={() => void persistExtras(row.id)}
+                                        onKeyDown={onKey}
+                                        className={`${field} text-right`}
+                                      />
+                                      <input
+                                        value={line.unit}
+                                        placeholder="単位"
+                                        onChange={(event) => update({ unit: event.target.value })}
+                                        onBlur={() => void persistExtras(row.id)}
+                                        onKeyDown={onKey}
+                                        className={`${field} text-center`}
+                                      />
+                                      <input
+                                        type="number"
+                                        value={line.unit_price || ''}
+                                        placeholder="単価"
+                                        onChange={(event) => update({ unit_price: Number(event.target.value) })}
+                                        onBlur={() => void persistExtras(row.id)}
+                                        onKeyDown={onKey}
+                                        className={`${field} text-right`}
+                                      />
+                                      <div className="text-right text-sm font-extrabold">
+                                        {money(Number(line.quantity || 0) * Number(line.unit_price || 0))}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        aria-label="付帯を削除"
+                                        onClick={() => {
+                                          editExtras(row.id, row.extras.filter((_, idx) => idx !== i));
+                                          void persistExtras(row.id);
+                                        }}
+                                        className="text-lg font-black text-rose-600"
+                                      >
+                                        ×
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </td>
+                            </tr>
+                          </React.Fragment>
                           );
                         })}
                       </tbody>

@@ -183,6 +183,7 @@ export default function CraneProApp() {
   const [selectedJob, setSelectedJob] = useState<DispatchRecord | null>(null);
   const [jobTab, setJobTab] = useState<'sales' | 'hire'>('sales');
   const [extras, setExtras] = useState<ExtraLine[]>([]);
+  const [purchaseExtras, setPurchaseExtras] = useState<ExtraLine[]>([]);
   const [savingJob, setSavingJob] = useState<boolean>(false);
 
   // マスタ選択肢キャッシュ
@@ -587,6 +588,26 @@ export default function CraneProApp() {
       loaded.push({ id: undefined, item_name: '', quantity: 1, unit: '', unit_price: 0, amount: 0, notes: '' });
     }
     setExtras(loaded);
+
+    // 庸車への支払付帯（表が無い場合は空のまま）
+    const purchaseRes = await supabase
+      .from('dispatch_purchase_extras')
+      .select('*')
+      .eq('dispatch_id', job.id)
+      .order('sort_order', { ascending: true });
+    const purchaseLoaded: ExtraLine[] = (purchaseRes.error ? [] : purchaseRes.data || []).map((d) => ({
+      id: d.id,
+      item_name: d.item_name || '',
+      quantity: Number(d.quantity ?? 1),
+      unit: d.unit || '',
+      unit_price: Number(d.unit_price ?? 0),
+      amount: Number(d.amount ?? 0),
+      notes: d.notes || '',
+    }));
+    if (purchaseLoaded.length === 0) {
+      purchaseLoaded.push({ id: undefined, item_name: '', quantity: 1, unit: '', unit_price: 0, amount: 0, notes: '' });
+    }
+    setPurchaseExtras(purchaseLoaded);
   };
 
   // 請求明細から来た場合は、詳細を閉じたら（保存後も）請求の得意先ページへ戻る
@@ -723,6 +744,27 @@ export default function CraneProApp() {
     if (validExtras.length > 0) {
       await supabase.from('dispatch_extras').insert(
         validExtras.map((e, idx) => ({
+          company_id: companyId,
+          dispatch_id: selectedJob.id,
+          item_name: e.item_name,
+          quantity: Number(e.quantity || 0),
+          unit: e.unit,
+          unit_price: Number(e.unit_price || 0),
+          amount: Number(e.quantity || 0) * Number(e.unit_price || 0),
+          notes: e.notes,
+          sort_order: idx,
+        }))
+      );
+    }
+
+    // 庸車への支払付帯明細の入れ替え保存
+    const validPurchaseExtras = selectedJob.supplier_name
+      ? purchaseExtras.filter((e) => e.item_name.trim() !== '' || Number(e.unit_price || 0) !== 0)
+      : [];
+    await supabase.from('dispatch_purchase_extras').delete().eq('dispatch_id', selectedJob.id);
+    if (validPurchaseExtras.length > 0) {
+      await supabase.from('dispatch_purchase_extras').insert(
+        validPurchaseExtras.map((e, idx) => ({
           company_id: companyId,
           dispatch_id: selectedJob.id,
           item_name: e.item_name,
@@ -2633,6 +2675,99 @@ export default function CraneProApp() {
                         </div>
                       ) : null}
                     </div>
+                    {String(selectedJob.supplier_name || '').trim() ? (
+                      <div className="md:col-span-2 min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-extrabold text-slate-700">支払付帯明細（残業・鉄板・高速代など）</h4>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPurchaseExtras([
+                                ...purchaseExtras,
+                                { id: undefined, item_name: '', quantity: 1, unit: '', unit_price: 0, amount: 0, notes: '' },
+                              ])
+                            }
+                            className="shrink-0 text-xs font-bold text-teal-700 hover:underline"
+                          >
+                            + 行を追加
+                          </button>
+                        </div>
+                        <div className="space-y-2">
+                          {purchaseExtras.map((line, i) => (
+                            <div key={i} className="grid grid-cols-12 items-center gap-2">
+                              <div className="col-span-12 min-w-0 sm:col-span-4">
+                                <NamePicker
+                                  freeText
+                                  value={line.item_name}
+                                  items={extraItems}
+                                  title="付帯の項目を選ぶ"
+                                  placeholder="項目名（選ぶか入力）"
+                                  onSelect={(name) => {
+                                    const next = [...purchaseExtras];
+                                    next[i] = { ...next[i], item_name: name };
+                                    const hit = extraProducts.find((p) => p.name === name);
+                                    if (hit?.unit_name) next[i].unit = String(hit.unit_name);
+                                    setPurchaseExtras(next);
+                                  }}
+                                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-bold"
+                                />
+                              </div>
+                              <input
+                                type="number"
+                                placeholder="数量"
+                                value={line.quantity}
+                                onChange={(e) => {
+                                  const next = [...purchaseExtras];
+                                  next[i] = { ...next[i], quantity: Number(e.target.value) };
+                                  setPurchaseExtras(next);
+                                }}
+                                className="col-span-3 h-10 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-right text-sm font-bold sm:col-span-2"
+                              />
+                              <input
+                                type="text"
+                                placeholder="単位"
+                                value={line.unit}
+                                onChange={(e) => {
+                                  const next = [...purchaseExtras];
+                                  next[i] = { ...next[i], unit: e.target.value };
+                                  setPurchaseExtras(next);
+                                }}
+                                className="col-span-3 h-10 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-center text-sm sm:col-span-1"
+                              />
+                              <input
+                                type="number"
+                                placeholder="単価"
+                                value={line.unit_price || ''}
+                                onChange={(e) => {
+                                  const next = [...purchaseExtras];
+                                  next[i] = { ...next[i], unit_price: Number(e.target.value) };
+                                  setPurchaseExtras(next);
+                                }}
+                                className="col-span-3 h-10 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-right text-sm font-bold sm:col-span-2"
+                              />
+                              <div className="col-span-2 flex h-10 min-w-0 items-center justify-end rounded-lg bg-slate-100 px-2 text-sm font-extrabold sm:col-span-2">
+                                {(Number(line.quantity || 0) * Number(line.unit_price || 0)).toLocaleString()}円
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPurchaseExtras(purchaseExtras.filter((_, idx) => idx !== i))}
+                                className="col-span-1 flex justify-center text-rose-500 hover:text-rose-700"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="mt-2 text-right text-xs font-extrabold text-slate-700">
+                          支払合計（税抜）{' '}
+                          {(
+                            Number(selectedJob.purchase_amount || 0) +
+                            purchaseExtras.reduce((sum, e) => sum + Number(e.quantity || 0) * Number(e.unit_price || 0), 0)
+                          ).toLocaleString()}
+                          円
+                        </p>
+                      </div>
+                    ) : null}
                     <div className="md:col-span-2 grid grid-cols-2 gap-3">
                       <div className="min-w-0">
                         <label className="block text-xs font-bold text-slate-600 mb-1">現場担当者</label>
