@@ -30,6 +30,7 @@ import WhiteMapDialog from '@/components/white-map';
 import NearbyPartners, { type CallNumber, type NearbyPartner } from '@/components/nearby-partners';
 import { supabase, getDefaultCompanyId } from '@/lib/supabase';
 import { sameCode, sameParty, partyKey } from '@/lib/party-name';
+import { latestPurchaseAmount } from '@/lib/purchase-price';
 import { latestUnitPrice, standardModelPrice, sumExtraAmounts } from '@/lib/sales-price';
 import { toHalfwidthTime } from '@/lib/time-text';
 import {
@@ -568,7 +569,15 @@ export default function CraneProApp() {
       );
       return;
     }
-    if (previous) rememberSalesPrice(previous, nextPatch);
+    if (previous) {
+      rememberSalesPrice(previous, nextPatch);
+      const merged = { ...previous, ...nextPatch };
+      const supplierChanged = 'supplier_name' in nextPatch && (nextPatch.supplier_name || '') !== (previous.supplier_name || '');
+      const modelChanged = 'requested_model' in nextPatch && (nextPatch.requested_model || '') !== (previous.requested_model || '');
+      if (supplierChanged || modelChanged) {
+        rememberPurchase(merged, merged.supplier_code || '', merged.supplier_name || '');
+      }
+    }
   };
 
   // 行の削除
@@ -680,9 +689,27 @@ export default function CraneProApp() {
         });
       }
     }
-    if (opened.purchase_amount == null && opened.supplier_name) {
-      const remembered = await latestPurchase(opened.supplier_code || '', opened.supplier_name, opened.customer_name || '', opened.requested_model || '');
-      if (remembered != null) opened.purchase_amount = remembered;
+    if (opened.purchase_amount == null && opened.supplier_name && opened.requested_model && companyId) {
+      const remembered = await latestPurchaseAmount(
+        companyId,
+        opened.supplier_code || '',
+        opened.supplier_name,
+        opened.requested_model,
+        opened.id
+      );
+      if (remembered != null) {
+        opened.purchase_amount = remembered;
+        const saved = await supabase.from('dispatches').update({ purchase_amount: remembered }).eq('id', opened.id).eq('company_id', companyId);
+        if (!saved.error) {
+          setDispatches((prev) => {
+            const next = prev.map((item) => (item.id === opened.id && item.purchase_amount == null ? { ...item, purchase_amount: remembered } : item));
+            dispatchesRef.current = next;
+            return next;
+          });
+        } else {
+          opened.purchase_amount = null;
+        }
+      }
     }
     setSelectedJob(opened);
     setJobTab('sales');
@@ -1182,38 +1209,29 @@ export default function CraneProApp() {
     };
     handleUpdateField(row.id, patch);
   };
-  // 仕入金額は「仕入先 × 得意先 × 機種」ごとに、いちばん新しい入力値を使う
-  const latestPurchase = async (supplierCode: string, supplierName: string, customerName = '', model = '') => {
-    const { data, error } = await supabase
-      .from('dispatches')
-      .select('purchase_amount, supplier_code, supplier_name, customer_name, requested_model')
-      .not('purchase_amount', 'is', null)
-      .order('work_date', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(2000);
-    if (error || !data) return null;
-    const norm = (value: unknown) => String(value ?? '').replace(/[\s\u3000]+/g, '');
-    const hit = data.find(
-      (item) =>
-        (norm(item.supplier_name) === norm(supplierName) || (supplierCode !== '' && norm(item.supplier_code) === norm(supplierCode))) &&
-        norm(item.customer_name) === norm(customerName) &&
-        norm(item.requested_model) === norm(model)
-    );
-    if (!hit) return null;
-    const amount = Number(hit.purchase_amount);
-    return Number.isFinite(amount) ? amount : null;
-  };
+  // 仕入金額は「庸車先 × 機種」ごとに、いちばん新しい入力値を使う
   const rememberPurchase = (row: DispatchRecord, supplierCode: string, supplierName: string) => {
-    if (!supplierName || row.purchase_amount != null) return;
-    void latestPurchase(supplierCode, supplierName, row.customer_name || '', row.requested_model || '').then((amount) => {
+    const model = String(row.requested_model || '').trim();
+    if (!companyId || !supplierName.trim() || !model || row.purchase_amount != null) return;
+    void (async () => {
+      const amount = await latestPurchaseAmount(companyId, supplierCode, supplierName, model, row.id);
       if (amount == null) return;
+      const saved = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', row.id).eq('company_id', companyId);
+      if (saved.error) return;
       setDispatches((prev) => {
         const current = prev.find((item) => item.id === row.id);
-        if (!current || current.supplier_name !== supplierName || current.purchase_amount != null) return prev;
-        return prev.map((item) => (item.id === row.id ? { ...item, purchase_amount: amount } : item));
+        if (!current || current.purchase_amount != null) return prev;
+        if (!sameParty(current.supplier_name || '', supplierName) || !sameParty(current.requested_model || '', model)) return prev;
+        const next = prev.map((item) => (item.id === row.id ? { ...item, purchase_amount: amount } : item));
+        dispatchesRef.current = next;
+        return next;
       });
-      void supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', row.id);
-    });
+      setSelectedJob((job) =>
+        job && job.id === row.id && job.purchase_amount == null && sameParty(job.supplier_name || '', supplierName) && sameParty(job.requested_model || '', model)
+          ? { ...job, purchase_amount: amount }
+          : job
+      );
+    })();
   };
   const applySupplier = (row: DispatchRecord, val: string) => {
     const hit = customers.find(
@@ -1230,7 +1248,6 @@ export default function CraneProApp() {
           ? { operator_name: '', operator_code: '' }
           : { supplier_code: '' }),
     });
-    if (val) rememberPurchase(row, hit?.code || '', val);
   };
   const applyOperator = (row: DispatchRecord, val: string) => {
     const hit = operators.find((op) => op.name === val);
@@ -2788,14 +2805,24 @@ export default function CraneProApp() {
                               ...(name ? { operator_name: '', operator_code: '' } : { purchase_amount: null }),
                             };
                             setSelectedJob(next);
-                            if (name && selectedJob.purchase_amount == null) {
-                              void latestPurchase(hit?.code || '', name, selectedJob.customer_name || '', selectedJob.requested_model || '').then((amount) => {
+                            if (name && selectedJob.purchase_amount == null && companyId) {
+                              const model = selectedJob.requested_model || '';
+                              void latestPurchaseAmount(companyId, hit?.code || '', name, model, selectedJob.id).then(async (amount) => {
                                 if (amount == null) return;
+                                const saved = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', selectedJob.id).eq('company_id', companyId);
+                                if (saved.error) return;
                                 setSelectedJob((current) =>
                                   current && current.id === selectedJob.id && current.supplier_name === name && current.purchase_amount == null
                                     ? { ...current, purchase_amount: amount }
                                     : current
                                 );
+                                setDispatches((prev) => {
+                                  const current = prev.find((item) => item.id === selectedJob.id);
+                                  if (!current || current.purchase_amount != null) return prev;
+                                  const next = prev.map((item) => (item.id === selectedJob.id ? { ...item, purchase_amount: amount } : item));
+                                  dispatchesRef.current = next;
+                                  return next;
+                                });
                               });
                             }
                           }}

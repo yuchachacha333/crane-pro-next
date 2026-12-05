@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
+import { findPurchaseAmount, purchaseHistory } from '@/lib/purchase-price';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
 type Job = {
@@ -197,6 +198,18 @@ export default function PayablesClient() {
         }
       }
       for (const row of nextRows) row.extras = byDispatch.get(row.id) ?? [];
+      const blanks = nextRows.filter((row) => row.purchase_amount == null && row.model && (row.supplierName || row.supplierCode));
+      if (blanks.length > 0) {
+        const history = await purchaseHistory(companyId);
+        await Promise.all(
+          blanks.map(async (row) => {
+            const amount = findPurchaseAmount(history, row.supplierCode, row.supplierName, row.model, row.id);
+            if (amount == null) return;
+            const saved = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', row.id).eq('company_id', companyId);
+            if (!saved.error) row.purchase_amount = amount;
+          })
+        );
+      }
       if (cancelled) return;
       const saved = new Map<string, number | null>();
       for (const row of nextRows) saved.set(row.id, row.purchase_amount);
