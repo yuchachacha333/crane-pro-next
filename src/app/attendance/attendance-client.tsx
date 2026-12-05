@@ -33,19 +33,21 @@ function PayCell({
   plannedCount,
   plannedAmount,
   tone,
+  emptyLabel = '未設定',
 }: {
   count: string;
   amount: number | null;
   plannedCount?: string;
   plannedAmount?: number | null;
   tone: keyof typeof columnTone;
+  emptyLabel?: string;
 }) {
   return (
     <td className={`bg-white px-3 py-3 text-right align-middle whitespace-nowrap group-hover:bg-slate-50 ${columnTone[tone]}`}>
       <div className="leading-tight">
         <div className="flex items-baseline justify-end gap-3">
           {count ? <span className="text-base font-black text-black">{count}</span> : null}
-          <span className="text-lg font-black text-[#1a4f86]">{amount == null ? '未設定' : money(amount)}</span>
+          <span className="text-lg font-black text-[#1a4f86]">{amount == null ? emptyLabel : money(amount)}</span>
         </div>
         {plannedCount || plannedAmount != null ? (
           <div className="mt-1 flex items-baseline justify-end gap-3 text-sm">
@@ -130,7 +132,7 @@ export default function AttendanceClient() {
     supabase
       .from('dispatches')
       .select(
-        'id, work_date, operator_code, operator_name, supplier_name, is_cancelled, is_day_off, shift_type, start_time, end_time, work_hours, site_name, customer_name, requested_model'
+        'id, work_date, operator_code, operator_name, supplier_name, is_cancelled, is_day_off, shift_type, start_time, end_time, work_hours, site_name, customer_name, requested_model, unit_price, total_sales_amount'
       )
       .eq('company_id', companyId)
       .gte('work_date', start)
@@ -178,6 +180,11 @@ export default function AttendanceClient() {
       overtimePay: active.reduce((sum, person) => sum + (person.overtimePay ?? 0), 0),
       pay: active.reduce((sum, person) => sum + (person.pay ?? 0), 0),
       scheduledPay: active.reduce((sum, person) => sum + (person.scheduledPay ?? 0), 0),
+      sales: active.reduce((sum, person) => sum + (person.sales ?? 0), 0),
+      scheduledSales: active.reduce((sum, person) => sum + (person.scheduledSales ?? 0), 0),
+      salesKnown:
+        active.length > 0 &&
+        (active.some((person) => person.sales != null) || active.every((person) => person.workedDays === 0)),
       unsetWage: active.filter((person) => person.dailyWage == null).length,
     }),
     [active]
@@ -224,6 +231,11 @@ export default function AttendanceClient() {
 
         <p className="mb-2 text-sm font-bold text-slate-600">
           給与合計 <span className="text-xl font-black text-black">{payKnown ? money(totals.pay) : '未設定'}</span>
+          {totals.people > 0 && (
+            <span className="ml-3">
+              稼いだ額 <span className="text-xl font-black text-black">{totals.salesKnown ? money(totals.sales) : '未入力'}</span>
+            </span>
+          )}
           <span className="ml-2">{totals.people}人</span>
           {totals.scheduledPay > 0 && (
             <span className="ml-3">
@@ -240,14 +252,15 @@ export default function AttendanceClient() {
 
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] table-fixed border-collapse text-base">
+          <table className="w-full min-w-[1040px] table-fixed border-collapse text-base">
             <colgroup>
-              <col className="w-[20%]" />
-              <col className="w-[12%]" />
-              <col className="w-[17%]" />
-              <col className="w-[17%]" />
-              <col className="w-[17%]" />
-              <col className="w-[17%]" />
+              <col className="w-[16%]" />
+              <col className="w-[10%]" />
+              <col className="w-[14%]" />
+              <col className="w-[14%]" />
+              <col className="w-[14%]" />
+              <col className="w-[16%]" />
+              <col className="w-[16%]" />
             </colgroup>
             <thead className="text-left text-white">
               <tr>
@@ -257,6 +270,7 @@ export default function AttendanceClient() {
                 <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">夜勤</th>
                 <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">残業</th>
                 <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">合計</th>
+                <th className="border-l border-slate-700 bg-slate-900 px-3 py-3 text-right text-base font-extrabold">稼いだ額</th>
               </tr>
             </thead>
             <tbody>
@@ -295,6 +309,13 @@ export default function AttendanceClient() {
                       plannedAmount={person.scheduledOvertime ? overtimeAmount(wage, person.scheduledOvertime) : undefined}
                     />
                     <PayCell tone="total" count="" amount={person.pay} plannedAmount={person.scheduledPay || undefined} />
+                    <PayCell
+                      tone="total"
+                      count={person.salesMissing ? `未入力${person.salesMissing}` : ''}
+                      amount={person.workedDays === 0 ? 0 : person.sales}
+                      plannedAmount={person.scheduledSales || undefined}
+                      emptyLabel="未入力"
+                    />
                   </tr>
                 );
                 if (!isOpen) return [summary];
@@ -302,7 +323,7 @@ export default function AttendanceClient() {
                   person.days.length === 0
                     ? [
                         <tr key={`${person.key}-empty`} className="border-t border-slate-100 bg-slate-50">
-                          <td colSpan={6} className="px-3 py-2 pl-8 text-xs font-bold text-slate-600">
+                          <td colSpan={7} className="px-3 py-2 pl-8 text-xs font-bold text-slate-600">
                             この月の配車はありません。
                           </td>
                         </tr>,
@@ -312,7 +333,7 @@ export default function AttendanceClient() {
                         const dayPay = wage == null ? null : wage + (overtimePay ?? 0);
                         return (
                           <tr key={`${person.key}-${day.date}`} className="border-t border-slate-100 bg-slate-50 text-base">
-                            <td colSpan={6} className="min-w-0 px-4 py-2">
+                            <td colSpan={7} className="min-w-0 px-4 py-2">
                               <div className="grid min-w-0 gap-y-1">
                                 {day.jobs.map((job, index) => (
                                   <div
@@ -334,6 +355,10 @@ export default function AttendanceClient() {
                                     </span>
                                     {index === 0 ? (
                                       <div className="text-right">
+                                        <div className="text-sm font-black text-black">
+                                          売上 {day.sales == null ? '未入力' : money(day.sales)}
+                                          {day.salesMissing > 0 && day.sales != null ? `（未入力${day.salesMissing}）` : ''}
+                                        </div>
                                         <div className="text-lg font-black text-[#1a4f86]">{dayPay == null ? '—' : money(dayPay)}</div>
                                         {day.overtime > 0 && (
                                           <div className="text-sm">
@@ -356,14 +381,14 @@ export default function AttendanceClient() {
               }),
               !loading && companyName != null && people.length === 0 ? (
                 <tr key="empty">
-                  <td colSpan={6} className="px-3 py-6 text-sm font-bold text-slate-600">
+                  <td colSpan={7} className="px-3 py-6 text-sm font-bold text-slate-600">
                     オペレーターマスタがまだありません。マスタ台帳で自社の従業員を登録すると、ここに出ます。
                   </td>
                 </tr>
               ) : null,
               idle.length > 0 ? (
                 <tr key="idle" className="border-t border-slate-200">
-                  <td colSpan={6} className="px-3 py-2">
+                  <td colSpan={7} className="px-3 py-2">
                     <button type="button" onClick={() => setShowIdle((current) => !current)} className="text-left text-sm font-bold text-slate-600">
                       {showIdle ? '▼' : '▶'} 出勤なし {idle.length}人
                       {showIdle && <span className="ml-2 font-black text-slate-800">{idle.map((person) => person.name).join('、')}</span>}
@@ -397,6 +422,13 @@ export default function AttendanceClient() {
                     plannedCount={totals.scheduledOvertime ? hoursOf(totals.scheduledOvertime) : undefined}
                   />
                   <PayCell tone="total" count="" amount={payKnown ? totals.pay : null} plannedAmount={totals.scheduledPay || undefined} />
+                  <PayCell
+                    tone="total"
+                    count=""
+                    amount={totals.salesKnown ? totals.sales : null}
+                    plannedAmount={totals.scheduledSales || undefined}
+                    emptyLabel="未入力"
+                  />
                 </tr>
               </tfoot>
             )}

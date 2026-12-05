@@ -515,9 +515,8 @@ export default function PayablesClient() {
                       <h2 className="text-lg font-black">{group.name}</h2>
                       <span className={`rounded-lg px-2 py-0.5 text-xs font-black ${statusClass}`}>{status}</span>
                     </div>
-                    <p className="mt-0.5 text-xl font-black tracking-tight text-black">税込総額 {money(withTax(group.sum))}</p>
-                    <p className="text-xs font-bold text-slate-600">
-                      {group.rows.length}件　税抜 {money(group.sum)}
+                    <p className="mt-0.5 text-xs font-bold text-slate-600">
+                      {group.rows.length}件
                       {group.code ? `　コード ${group.code}` : ''}
                     </p>
                   </div>
@@ -547,7 +546,11 @@ export default function PayablesClient() {
                   <button
                     type="button"
                     onClick={() => setOpen(isOpen ? null : group.key)}
-                    className="h-11 w-full whitespace-nowrap rounded-xl border border-slate-300 px-3 text-sm font-black"
+                    className={`h-11 w-full whitespace-nowrap rounded-xl px-3 text-sm font-black ${
+                      group.missing > 0
+                        ? 'border-2 border-amber-500 bg-amber-300 text-amber-950'
+                        : 'border border-slate-300 bg-white text-slate-900'
+                    }`}
                   >
                     {group.missing > 0 ? `未入力 ${group.missing}件を直す` : isOpen ? '明細を閉じる' : '明細'}
                   </button>

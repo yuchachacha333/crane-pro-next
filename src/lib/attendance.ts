@@ -69,7 +69,21 @@ export type AttendanceJob = {
   site_name?: string | null;
   customer_name?: string | null;
   requested_model?: string | null;
+  unit_price?: number | null;
+  total_sales_amount?: number | null;
 };
+
+/** その配車で稼いだ額。売上合計があればそれを、無ければ基本単価を使う。 */
+export function jobSales(job: Pick<AttendanceJob, 'unit_price' | 'total_sales_amount'>): number | null {
+  const total = job.total_sales_amount == null ? null : Number(job.total_sales_amount);
+  const unit = job.unit_price == null ? null : Number(job.unit_price);
+  const totalOk = total != null && Number.isFinite(total);
+  const unitOk = unit != null && Number.isFinite(unit);
+  if (totalOk && total !== 0) return Math.round(total);
+  if (unitOk && unit !== 0) return Math.round(unit);
+  if ((totalOk && total === 0) || (unitOk && unit === 0)) return 0;
+  return null;
+}
 
 export type OperatorMaster = {
   code?: string | null;
@@ -89,6 +103,7 @@ export type DayJob = {
   start: string;
   end: string;
   hours: number | null;
+  sales: number | null;
 };
 
 export type AttendanceDay = {
@@ -101,6 +116,9 @@ export type AttendanceDay = {
   missing: boolean;
   /** 作業日が今日より後なら予定。今日までを出勤とする。 */
   scheduled: boolean;
+  /** その日の配車で稼いだ額。未入力の配車しか無い日は null。 */
+  sales: number | null;
+  salesMissing: number;
 };
 
 export type AttendancePerson = {
@@ -141,6 +159,12 @@ export type AttendancePerson = {
   pay: number | null;
   /** 予定日の日給と時間外。給与には含めない。 */
   scheduledPay: number | null;
+  /** 今日までの配車で稼いだ額。未入力の日は salesMissing に数える。 */
+  sales: number | null;
+  salesMissing: number;
+  /** 明日以降の配車で稼ぐ予定額。 */
+  scheduledSales: number | null;
+  scheduledSalesMissing: number;
 };
 
 function text(value: string | null | undefined) {
@@ -224,6 +248,10 @@ export function buildAttendance(
       overtimePay: null,
       pay: null,
       scheduledPay: null,
+      sales: null,
+      salesMissing: 0,
+      scheduledSales: null,
+      scheduledSalesMissing: 0,
     };
     people.set(key, created);
     return created;
@@ -254,6 +282,8 @@ export function buildAttendance(
       night: false,
       missing: false,
       scheduled: date > today,
+      sales: null,
+      salesMissing: 0,
     };
     const hours = jobHours(job);
     const night = isNightShift(job.shift_type);
@@ -267,6 +297,7 @@ export function buildAttendance(
       start: text(job.start_time),
       end: text(job.end_time),
       hours,
+      sales: jobSales(job),
     });
     if (night) day.night = true;
     if (hours == null) day.missing = true;
@@ -282,6 +313,9 @@ export function buildAttendance(
       day.hours = roundHours(day.hours);
       day.regular = roundHours(Math.min(day.hours, STANDARD_DAY_HOURS));
       day.overtime = roundHours(Math.max(0, day.hours - STANDARD_DAY_HOURS));
+      const knownSales = day.jobs.reduce((sum, job) => sum + (job.sales ?? 0), 0);
+      day.salesMissing = day.jobs.filter((job) => job.sales == null).length;
+      day.sales = day.salesMissing === day.jobs.length ? null : knownSales;
       person.hours += day.hours;
       person.regular += day.regular;
       person.overtime += day.overtime;
@@ -293,6 +327,8 @@ export function buildAttendance(
         person.scheduledJobs += day.jobs.length;
         person.scheduledHours += day.hours;
         person.scheduledOvertime += day.overtime;
+        person.scheduledSalesMissing += day.salesMissing;
+        if (day.sales != null) person.scheduledSales = (person.scheduledSales ?? 0) + day.sales;
         if (day.night) {
           person.scheduledNightDays += 1;
           person.nightScheduled += 1;
@@ -303,6 +339,10 @@ export function buildAttendance(
       } else {
         person.dayWorked += 1;
         person.overtimeWorked += day.overtime;
+      }
+      if (!day.scheduled) {
+        person.salesMissing += day.salesMissing;
+        if (day.sales != null) person.sales = (person.sales ?? 0) + day.sales;
       }
     }
     person.days = days;
