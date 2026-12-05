@@ -141,6 +141,12 @@ function boardNote(row: { notes?: string | null; request_notes?: string | null }
 }
 
 // 付帯（残業・鉄板・高速代・回送・費用など）にあたる商品マスタ。機械・車両は含めない。
+const DUPLICATE_FIELDS = [
+  { field: 'operator_name', label: 'オペレーター', clear: { operator_name: '', operator_code: '' } },
+  { field: 'supplier_name', label: '庸車先', clear: { supplier_name: '', supplier_code: '' } },
+  { field: 'site_name', label: '現場', clear: { site_name: '', site_code: '', site_address: '' } },
+] as const;
+
 const EXTRA_CATEGORIES = ['付帯', '費用', '回送', '書類', '誘導車', '作業員'];
 function isExtraProduct(row: Record<string, any>) {
   const c1 = String(row.category1 || '');
@@ -464,6 +470,45 @@ export default function CraneProApp() {
   };
 
   // 行のインライン更新（オートセーブ）
+  // 同じ日にオペレーター・庸車先・現場が重複したら、入力が落ち着いたところで確認する
+  const duplicateTimers = useRef(new Map<string, number>());
+  const duplicateAcked = useRef(new Set<string>());
+  const scheduleDuplicateCheck = (id: string) => {
+    const timers = duplicateTimers.current;
+    const existing = timers.get(id);
+    if (existing) window.clearTimeout(existing);
+    timers.set(
+      id,
+      window.setTimeout(() => {
+        timers.delete(id);
+        const rows = dispatchesRef.current;
+        const row = rows.find((item) => item.id === id);
+        if (!row || row.is_cancelled || row.is_day_off) return;
+        for (const { field, label, clear } of DUPLICATE_FIELDS) {
+          const value = String(row[field] || '').trim();
+          if (!value) continue;
+          const key = `${id}:${field}:${value}`;
+          if (duplicateAcked.current.has(key)) continue;
+          const dup = rows.some(
+            (item) =>
+              item.id !== id &&
+              item.work_date === row.work_date &&
+              !item.is_cancelled &&
+              !item.is_day_off &&
+              String(item[field] || '').trim() === value
+          );
+          if (!dup) continue;
+          if (window.confirm(`${label}「${value}」が重複していますが登録していいですか？`)) {
+            duplicateAcked.current.add(key);
+          } else {
+            void handleUpdateField(id, { ...clear });
+            return;
+          }
+        }
+      }, 1200)
+    );
+  };
+
   const handleUpdateField = async (id: string, patch: Partial<DispatchRecord>) => {
     const previous = dispatchesRef.current.find((item) => item.id === id);
     // 画面状態を即座に反映
@@ -488,6 +533,8 @@ export default function CraneProApp() {
       dispatchesRef.current = next;
       return next;
     });
+
+    if (DUPLICATE_FIELDS.some(({ field }) => field in patch)) scheduleDuplicateCheck(id);
 
     const { error } = await supabase.from('dispatches').update(nextPatch).eq('id', id);
     if (error) {
@@ -523,16 +570,20 @@ export default function CraneProApp() {
 
   const sentCheckbox = (row: DispatchRecord) => (
     <label
-      className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 cursor-pointer select-none"
-      title={row.request_sent_at ? `送付 ${new Date(row.request_sent_at).toLocaleString('ja-JP')}` : '地図・配車依頼書を相手に送ったらチェック'}
+      className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-2 py-1 text-xs font-extrabold cursor-pointer select-none ${
+        row.request_sent ? 'border-emerald-600 bg-emerald-100 text-emerald-900' : 'border-rose-400 bg-rose-50 text-rose-700'
+      }`}
+      title="配車依頼書・作業指示書を相手に送ったらチェック（共有で送ると自動で付きます）"
     >
       <input
         type="checkbox"
         checked={Boolean(row.request_sent)}
         onChange={(e) => void setRequestSent(row.id, e.target.checked)}
-        className="w-4 h-4 accent-teal-600"
+        className="w-5 h-5 accent-emerald-600"
       />
-      送付済み
+      {row.request_sent
+        ? `送付済み${row.request_sent_at ? ' ' + new Date(row.request_sent_at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}`
+        : '未送付'}
     </label>
   );
 
@@ -699,6 +750,22 @@ export default function CraneProApp() {
   // 詳細モーダルの保存
   const saveJobModal = async () => {
     if (!selectedJob || !companyId) return;
+    if (!selectedJob.is_cancelled && !selectedJob.is_day_off) {
+      const original = dispatchesRef.current.find((item) => item.id === selectedJob.id);
+      const { data: sameDay } = await supabase
+        .from('dispatches')
+        .select('id, operator_name, supplier_name, site_name, is_cancelled, is_day_off')
+        .eq('company_id', companyId)
+        .eq('work_date', selectedJob.work_date)
+        .neq('id', selectedJob.id);
+      const others = (sameDay ?? []).filter((item) => !item.is_cancelled && !item.is_day_off);
+      for (const { field, label } of DUPLICATE_FIELDS) {
+        const value = String(selectedJob[field] || '').trim();
+        if (!value || String(original?.[field] || '').trim() === value) continue;
+        if (!others.some((item) => String(item[field] || '').trim() === value)) continue;
+        if (!window.confirm(`${label}「${value}」が重複していますが登録していいですか？`)) return;
+      }
+    }
     setSavingJob(true);
 
     const basePrice = Number(selectedJob.unit_price || 0);
@@ -1071,18 +1138,23 @@ export default function CraneProApp() {
   };
   // 仕入金額は「仕入先 × 得意先 × 機種」ごとに、いちばん新しい入力値を使う
   const latestPurchase = async (supplierCode: string, supplierName: string, customerName = '', model = '') => {
-    let query = supabase
+    const { data, error } = await supabase
       .from('dispatches')
-      .select('purchase_amount')
+      .select('purchase_amount, supplier_code, supplier_name, customer_name, requested_model')
       .not('purchase_amount', 'is', null)
       .order('work_date', { ascending: false })
       .order('created_at', { ascending: false })
-      .limit(1);
-    query = supplierCode ? query.eq('supplier_code', supplierCode) : query.eq('supplier_name', supplierName);
-    query = query.eq('customer_name', customerName).eq('requested_model', model);
-    const { data, error } = await query;
-    if (error || data?.[0]?.purchase_amount == null) return null;
-    const amount = Number(data[0].purchase_amount);
+      .limit(2000);
+    if (error || !data) return null;
+    const norm = (value: unknown) => String(value ?? '').replace(/[\s\u3000]+/g, '');
+    const hit = data.find(
+      (item) =>
+        (norm(item.supplier_name) === norm(supplierName) || (supplierCode !== '' && norm(item.supplier_code) === norm(supplierCode))) &&
+        norm(item.customer_name) === norm(customerName) &&
+        norm(item.requested_model) === norm(model)
+    );
+    if (!hit) return null;
+    const amount = Number(hit.purchase_amount);
     return Number.isFinite(amount) ? amount : null;
   };
   const rememberPurchase = (row: DispatchRecord, supplierCode: string, supplierName: string) => {
@@ -2897,10 +2969,12 @@ export default function CraneProApp() {
         }))}
         onClose={() => setPrintRequest(null)}
         onShared={() => {
-          if (printRequest.kind === 'request') {
+          if (printRequest.kind === 'request' || printRequest.kind === 'instruction') {
             const target = printRequest.jobId
               ? [printRequest.jobId]
-              : dispatches.filter((row) => !row.is_cancelled && row.supplier_name).map((row) => row.id);
+              : dispatches
+                  .filter((row) => !row.is_cancelled && (printRequest.kind === 'request' ? row.supplier_name : row.operator_name))
+                  .map((row) => row.id);
             target.forEach((id) => void setRequestSent(id, true));
           }
         }}

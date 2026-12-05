@@ -540,6 +540,7 @@ export default function PayablesClient() {
                           <th className={th}>現場</th>
                           <th className={th}>機種</th>
                           <th className={`${th} text-right`}>基本の仕入金額（税抜）</th>
+                          <th className={`${th} text-right`}>支払額（税込10%）</th>
                           <th className={th}>配車</th>
                         </tr>
                       </thead>
@@ -574,6 +575,9 @@ export default function PayablesClient() {
                                   className={`h-10 w-32 rounded-lg border px-2 text-right font-black ${row.purchase_amount == null ? 'border-amber-400 bg-amber-50' : 'border-slate-300'}`}
                                 />
                               </td>
+                              <td className={`${td} whitespace-nowrap text-right font-black`}>
+                                {money(withTax((row.purchase_amount ?? 0) + extraSum(row.extras)))}
+                              </td>
                               <td className={td}>
                                 <a href={href} className="font-black text-teal-800 underline">
                                   開く
@@ -581,7 +585,7 @@ export default function PayablesClient() {
                               </td>
                             </tr>
                             <tr className="bg-slate-50">
-                              <td colSpan={6} className="border border-slate-300 px-3 py-2">
+                              <td colSpan={7} className="border border-slate-300 px-3 py-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-extrabold text-slate-700">
                                     支払付帯（残業・鉄板・高速代など）　この配車の支払合計 税込 {money(withTax((row.purchase_amount ?? 0) + extraSum(row.extras)))}（税抜 {money((row.purchase_amount ?? 0) + extraSum(row.extras))}）
