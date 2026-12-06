@@ -824,8 +824,8 @@ export async function shareSheetPages(title: string, prepared?: File | null): Pr
   return false;
 }
 
-/** 画面が狭いとき（スマホ・iPad）は、A4の版面をそのまま縮小して全体を見せる */
-export function FitPages({ children }: { children: React.ReactNode }) {
+/** 画面が狭いときはA4を縮小する。fill のときは画面幅いっぱいまで広げる */
+export function FitPages({ children, fill = false }: { children: React.ReactNode; fill?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   useLayoutEffect(() => {
@@ -834,8 +834,9 @@ export function FitPages({ children }: { children: React.ReactNode }) {
       if (!root) return;
       const page = root.querySelector('.dispatch-page');
       const natural = page?.getAttribute('data-orient') === 'landscape' ? 1122.5 : 793.7;
-      const room = (root.parentElement?.clientWidth || window.innerWidth) - 32;
-      const next = Math.min(1, Math.max(0.2, room / natural));
+      const room = (root.parentElement?.clientWidth || window.innerWidth) - 16;
+      const fitted = Math.max(0.2, room / natural);
+      const next = fill ? fitted : Math.min(1, fitted);
       setZoom((prev) => (Math.abs(prev - next) < 0.005 ? prev : next));
     };
     fit();
@@ -843,11 +844,14 @@ export function FitPages({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('resize', fit);
   });
   const page = box.current?.querySelector('.dispatch-page');
-  const tall = page?.getAttribute('data-orient') === 'landscape' ? 793.7 : 1122.5;
+  const landscape = page?.getAttribute('data-orient') === 'landscape';
+  const naturalW = landscape ? 1122.5 : 793.7;
+  const naturalH = landscape ? 793.7 : 1122.5;
+  const scaled = Math.abs(zoom - 1) >= 0.005;
   return (
     <div ref={box} style={{ width: '100%', overflow: 'hidden', display: 'flex', justifyContent: 'center' }}>
-      <div style={{ width: zoom < 1 ? `${(page?.getAttribute('data-orient') === 'landscape' ? 1122.5 : 793.7) * zoom}px` : undefined, height: zoom < 1 ? tall * zoom : undefined }}>
-        <div style={zoom < 1 ? { width: page?.getAttribute('data-orient') === 'landscape' ? 1122.5 : 793.7, transform: `scale(${zoom})`, transformOrigin: 'top left' } : undefined}>
+      <div style={{ width: scaled ? `${naturalW * zoom}px` : undefined, height: scaled ? naturalH * zoom : undefined }}>
+        <div style={scaled ? { width: naturalW, transform: `scale(${zoom})`, transformOrigin: 'top left' } : undefined}>
           {children}
         </div>
       </div>

@@ -139,19 +139,19 @@ export default function TemplateInvoice({
           </button>
         </div>
       </div>
-      <div className="px-4 py-6">
-        {message && <p className="mb-3 text-center text-sm font-bold text-teal-900">{message}</p>}
-        {error && <p className="mb-3 text-center text-sm font-bold text-rose-700">{error}</p>}
+      <div className="px-2 pb-3 pt-2">
+        {message && <p className="mb-2 text-center text-sm font-bold text-teal-900">{message}</p>}
+        {error && <p className="mb-2 text-center text-sm font-bold text-rose-700">{error}</p>}
         {!excelPdf && (
-          <p className="mb-3 text-center text-xs font-bold text-slate-600">
+          <p className="mb-2 text-center text-xs font-bold text-slate-600">
             このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、請求画面の「Excel受付を入れる」を一度だけ行ってください。
           </p>
         )}
         {excelPdf ? (
-          <iframe title="請求書" src={excelUrl} className="mx-auto h-[85vh] w-full max-w-4xl rounded-xl bg-white" />
+          <iframe title="請求書" src={`${excelUrl}#zoom=page-width`} className="mx-auto block h-[calc(100vh-5.25rem)] w-full rounded-xl bg-white" />
         ) : (
           layouts.map((layout, index) => (
-            <FitPages key={index}>
+            <FitPages key={index} fill>
               <LayoutSheet layout={layout} />
             </FitPages>
           ))
