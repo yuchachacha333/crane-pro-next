@@ -90,26 +90,59 @@ function Enter-ExcelBitness {
 }
 
 function New-ExcelCom([string]$excelPath) {
-  $errorText = ''
-  foreach ($pass in 1, 2) {
-    foreach ($prog in @('Excel.Application', 'Excel.Application.16', 'Excel.Application.15')) {
-      try {
-        return New-Object -ComObject $prog
-      } catch {
-        $errorText = $_.Exception.Message
-      }
-    }
-    if ($pass -eq 1 -and $excelPath) {
-      $proc = Start-Process -FilePath $excelPath -ArgumentList '/automation' -PassThru -WindowStyle Hidden
-      Start-Sleep -Seconds 3
-      Stop-EmbeddingExcel
-      if ($proc -and -not $proc.HasExited) {
-        try { $proc.Kill() } catch {}
-      }
-      Start-Sleep -Milliseconds 500
-    }
+  if (-not $excelPath) { throw 'このパソコンに Excel が見つかりません。' }
+  # 開いている Excel に繋ぐと、その Excel が応答するまで止まり、終了時に相手のファイルも閉じる。
+  # /x で別の Excel を出し、その窓だけを操作する。
+  if (-not ('CraneExcel' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class CraneExcel {
+  delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppvObject);
+  public static IntPtr FindMain(uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint owner;
+      GetWindowThreadProcessId(h, out owner);
+      if (owner != pid) return true;
+      var name = new StringBuilder(64);
+      GetClassName(h, name, name.Capacity);
+      if (name.ToString() == "XLMAIN") { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
   }
-  throw "このパソコンでは Excel を起動できませんでした。$errorText"
+  public static object FromWindow(IntPtr hwnd) {
+    var iid = new Guid("00020400-0000-0000-C000-000000000046");
+    object obj;
+    int hr = AccessibleObjectFromWindow(hwnd, 0xFFFFFFF0, ref iid, out obj);
+    if (hr < 0 || obj == null) throw new System.ComponentModel.Win32Exception(hr);
+    return obj;
+  }
+}
+'@
+  }
+  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x -Embedding' -PassThru -WindowStyle Minimized
+  $script:CraneExcelPid = $proc.Id
+  $hwnd = [IntPtr]::Zero
+  $deadline = (Get-Date).AddSeconds(15)
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 250
+    if ($proc.HasExited) { break }
+    $hwnd = [CraneExcel]::FindMain([uint32]$proc.Id)
+    if ($hwnd -ne [IntPtr]::Zero) { break }
+  }
+  if ($hwnd -eq [IntPtr]::Zero) {
+    if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
+    $script:CraneExcelPid = $null
+    throw 'このパソコンでは Excel を起動できませんでした。'
+  }
+  return [CraneExcel]::FromWindow($hwnd)
 }
 
 function Prepare-Excel($excel) {
@@ -131,6 +164,10 @@ function Close-ExcelApp($excel, $book) {
   if ($excel) {
     try { $excel.Quit() | Out-Null } catch {}
     try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) } catch {}
+  }
+  if ($script:CraneExcelPid) {
+    Stop-Process -Id $script:CraneExcelPid -Force -ErrorAction SilentlyContinue
+    $script:CraneExcelPid = $null
   }
   [GC]::Collect()
   [GC]::WaitForPendingFinalizers()
@@ -242,13 +279,7 @@ if ($PingExcel) {
     $path = Get-ExcelPath
     if (-not $path) { throw 'このパソコンに Excel が見つかりません。' }
     $excel = New-ExcelCom $path
-    $openBooks = 0
-    try { $openBooks = $excel.Workbooks.Count } catch {}
-    if ($openBooks -gt 0) {
-      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) } catch {}
-    } else {
-      Close-ExcelApp $excel $null
-    }
+    Close-ExcelApp $excel $null
     Write-Output 'OK'
     exit 0
   } catch {
@@ -295,7 +326,7 @@ function Invoke-ExcelConvert([string]$xlsxPath, [string]$pdfPath) {
   if (-not $child.WaitForExit(45000)) {
     Stop-EmbeddingExcel
     try { $child.Kill() } catch {}
-    throw 'Excelが応答しないため中断しました。開いている Excel を閉じて、もう一度押してください。'
+    throw 'Excelが応答しないため中断しました。もう一度押してください。'
   }
   if ($child.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pdfPath)) {
     $detail = ''

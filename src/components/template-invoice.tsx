@@ -1,10 +1,18 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createSheetFile, FitPages, LayoutSheet, printSheetPages } from '@/components/print-preview';
 import type { SheetLayout } from '@/lib/sheet-layout';
 
-function ExcelFrame({ url, layouts }: { url: string; layouts: SheetLayout[] }) {
+function ExcelFrame({
+  url,
+  layouts,
+  frameRef,
+}: {
+  url: string;
+  layouts: SheetLayout[];
+  frameRef: RefObject<HTMLIFrameElement | null>;
+}) {
   const landscape = layouts[0]?.orientation === 'landscape';
   const pages = Math.max(1, layouts.length);
   const pageW = landscape ? 297 : 210;
@@ -14,7 +22,7 @@ function ExcelFrame({ url, layouts }: { url: string; layouts: SheetLayout[] }) {
       className="mx-auto w-full"
       style={{ aspectRatio: `${pageW} / ${pageH}`, minHeight: 'calc(100vh - 5.25rem)' }}
     >
-      <iframe title="請求書" src={`${url}#zoom=page-width`} className="block h-full w-full rounded-xl bg-white" />
+      <iframe ref={frameRef} title="請求書" src={`${url}#zoom=page-width`} className="block h-full w-full rounded-xl bg-white" />
     </div>
   );
 }
@@ -60,6 +68,7 @@ export default function TemplateInvoice({
   onMail?: () => void;
 }) {
   const [made, setMade] = useState<File | null>(null);
+  const frameRef = useRef<HTMLIFrameElement>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const excelUrl = useMemo(() => (excelPdf ? URL.createObjectURL(excelPdf) : ''), [excelPdf]);
@@ -112,15 +121,18 @@ export default function TemplateInvoice({
   function print() {
     onPrint?.();
     if (excelUrl) {
-      const popup = window.open(excelUrl, 'satsuma-print');
-      if (!popup) {
-        setError('印刷画面を開けませんでした。ブラウザのポップアップを許可してください。');
+      const win = frameRef.current?.contentWindow;
+      if (!win) {
+        setError('印刷画面を開けませんでした。PDFを保存してから印刷してください。');
         return;
       }
-      window.setTimeout(() => {
-        popup.focus();
-        popup.print();
-      }, 700);
+      // 別窓で開くと、PDFが載る前の白紙とアドレスが印刷される
+      try {
+        win.focus();
+        win.print();
+      } catch {
+        setError('印刷画面を開けませんでした。PDFを保存してから印刷してください。');
+      }
       return;
     }
     printSheetPages(made, title);
@@ -182,7 +194,7 @@ export default function TemplateInvoice({
           </p>
         )}
         {excelPdf ? (
-          <ExcelFrame url={excelUrl} layouts={layouts} />
+          <ExcelFrame url={excelUrl} layouts={layouts} frameRef={frameRef} />
         ) : (
           layouts.map((layout, index) => (
             <FitPages key={index} fill>
