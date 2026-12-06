@@ -883,14 +883,21 @@ export async function shareSheetPages(title: string, prepared?: File | null): Pr
 export function FitPages({ children, fill = false }: { children: React.ReactNode; fill?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
+  const [natural, setNatural] = useState({ w: 794, h: 1123 });
   useLayoutEffect(() => {
     const fit = () => {
       const root = box.current;
       if (!root) return;
-      const page = root.querySelector('.dispatch-page');
-      const natural = page?.getAttribute('data-orient') === 'landscape' ? 1122.5 : 793.7;
+      const page = root.querySelector('.dispatch-page') as HTMLElement | null;
+      const landscape = page?.getAttribute('data-orient') === 'landscape';
+      const fallbackW = landscape ? 1122.5 : 793.7;
+      const fallbackH = landscape ? 793.7 : 1122.5;
+      // 行が用紙より長いパソコンでも、枠を中身の高さまで伸ばして下を切らない
+      const w = page && page.offsetWidth > 0 ? page.offsetWidth : fallbackW;
+      const h = page && page.offsetHeight > 0 ? page.offsetHeight : fallbackH;
+      setNatural((prev) => (Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5 ? prev : { w, h }));
       const room = (root.parentElement?.clientWidth || window.innerWidth) - 16;
-      const fitted = Math.max(0.2, room / natural);
+      const fitted = Math.max(0.2, room / w);
       const next = fill ? fitted : Math.min(1, fitted);
       setZoom((prev) => (Math.abs(prev - next) < 0.005 ? prev : next));
     };
@@ -898,10 +905,8 @@ export function FitPages({ children, fill = false }: { children: React.ReactNode
     window.addEventListener('resize', fit);
     return () => window.removeEventListener('resize', fit);
   });
-  const page = box.current?.querySelector('.dispatch-page');
-  const landscape = page?.getAttribute('data-orient') === 'landscape';
-  const naturalW = landscape ? 1122.5 : 793.7;
-  const naturalH = landscape ? 793.7 : 1122.5;
+  const naturalW = natural.w;
+  const naturalH = natural.h;
   const scaled = Math.abs(zoom - 1) >= 0.005;
   return (
     <div ref={box} style={{ width: '100%', overflow: 'hidden', display: 'flex', justifyContent: 'center' }}>
@@ -973,6 +978,8 @@ function printPages() {
     `.native-print-page+.native-print-page{break-before:page;page-break-before:always}` +
     `.native-print-sheet{position:absolute!important;left:1%!important;top:0!important;box-shadow:none!important;margin:0!important;overflow:hidden!important;box-sizing:border-box!important;width:${sheetW}!important;height:${sheetH}!important;min-height:0!important;transform:scale(.98)!important;transform-origin:top left!important}` +
     `.native-single .native-print-sheet{left:0!important;transform:none!important}` +
+    // 余白を広くしているパソコンでも、請求書の下が用紙の外に出ないように一回り小さく中央に置く
+    `.native-print-sheet[data-exact="1"]{left:5%!important;top:5%!important;transform:scale(.9)!important;transform-origin:top left!important}` +
     `.native-print-sheet table{width:100%!important;border-collapse:collapse!important;table-layout:fixed!important}` +
     `.native-print-sheet td{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}` +
     `}`;
@@ -1036,7 +1043,9 @@ function pageFrame(layout: SheetLayout): CSSProperties {
     margin: '0 auto 16px',
     background: '#fff',
     color: '#000',
-    padding: exact ? `${Number(margin.top)}mm ${padX}mm 0` : `${padY}mm ${padX}mm`,
+    padding: exact
+      ? `${Number(margin.top)}mm ${Number(margin.right)}mm ${Number(margin.bottom)}mm ${Number(margin.left)}mm`
+      : `${padY}mm ${padX}mm`,
     boxSizing: 'border-box',
     boxShadow: '0 8px 28px rgba(0,0,0,.18)',
     fontFamily: '"Yu Gothic","Yu Gothic UI","Hiragino Sans",Meiryo,sans-serif',

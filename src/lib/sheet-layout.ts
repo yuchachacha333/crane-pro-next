@@ -657,14 +657,27 @@ export async function layoutsFromXlsx(
     };
     if (format.date) writeDate(format.date.cell, format.date.iso);
     for (const item of format.datesBySheet?.[layouts.length] ?? []) writeDate(item.cell, item.iso);
-    // Excelの印刷と同じ大きさ・位置にする。表は縮尺どおりの幅で、用紙の左右中央、上は上余白から始める
+    // 行の高さと余白を足して用紙の中に収める。下余白を無視すると、合計の行が用紙の外に出る
     const naturalPx = layout.cols.reduce(
       (sum, width) => sum + Math.trunc(((256 * width + Math.trunc(128 / 7)) / 256) * 7),
       0
     );
-    const pageMm = layout.orientation === 'landscape' ? 297 : 210;
+    const pageW = layout.orientation === 'landscape' ? 297 : 210;
+    const pageH = layout.orientation === 'landscape' ? 210 : 297;
+    const points = layout.rows.reduce((sum, row) => sum + (Number(row.height) || layout.defaultRowHeight || 18), 0);
+    const widthAt100 = naturalPx * (25.4 / 96);
+    const heightAt100 = points * (25.4 / 72);
+    const widthBudget = Math.max(20, pageW - layout.margin.left - layout.margin.right);
+    // 罫線の端数が用紙の外に出ないよう、高さは少しだけ余らせる
+    const heightBudget = Math.max(20, pageH - layout.margin.top - layout.margin.bottom - 0.4);
+    const fitted = Math.min(
+      layout.scale || 100,
+      widthAt100 > 0 ? (widthBudget / widthAt100) * 100 : 100,
+      heightAt100 > 0 ? (heightBudget / heightAt100) * 100 : 100
+    );
+    layout.scale = Math.max(30, Math.floor(fitted * 10) / 10);
     const contentMm = (naturalPx * layout.scale) / 100 * (25.4 / 96);
-    const side = Math.max(0, Math.round(((pageMm - contentMm) / 2) * 10) / 10);
+    const side = Math.max(0, Math.round(((pageW - contentMm) / 2) * 10) / 10);
     layout.margin = { ...layout.margin, left: side, right: side };
     layout.fixedImages = true;
     layouts.push(layout);

@@ -4,6 +4,21 @@ import { useEffect, useMemo, useState } from 'react';
 import { createSheetFile, FitPages, LayoutSheet, printSheetPages } from '@/components/print-preview';
 import type { SheetLayout } from '@/lib/sheet-layout';
 
+function ExcelFrame({ url, layouts }: { url: string; layouts: SheetLayout[] }) {
+  const landscape = layouts[0]?.orientation === 'landscape';
+  const pages = Math.max(1, layouts.length);
+  const pageW = landscape ? 297 : 210;
+  const pageH = (landscape ? 210 : 297) * pages;
+  return (
+    <div
+      className="mx-auto w-full"
+      style={{ aspectRatio: `${pageW} / ${pageH}`, minHeight: 'calc(100vh - 5.25rem)' }}
+    >
+      <iframe title="請求書" src={`${url}#zoom=page-width`} className="block h-full w-full rounded-xl bg-white" />
+    </div>
+  );
+}
+
 function saveFile(file: File) {
   const url = URL.createObjectURL(file);
   const link = document.createElement('a');
@@ -148,7 +163,7 @@ export default function TemplateInvoice({
           </p>
         )}
         {excelPdf ? (
-          <iframe title="請求書" src={`${excelUrl}#zoom=page-width`} className="mx-auto block h-[calc(100vh-5.25rem)] w-full rounded-xl bg-white" />
+          <ExcelFrame url={excelUrl} layouts={layouts} />
         ) : (
           layouts.map((layout, index) => (
             <FitPages key={index} fill>

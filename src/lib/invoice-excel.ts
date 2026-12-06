@@ -160,8 +160,64 @@ function rebuildShared(original: string, items: string[]) {
   return `${declaration}${tag}${items.join('')}</sst>`;
 }
 
+function marginNumber(tag: string, name: string) {
+  const match = tag.match(new RegExp(`\\b${name}="([^"]*)"`));
+  return match ? Number(match[1]) : 0;
+}
+
+/**
+ * パソコンに保存されたプリンタの余白を使わず、用紙1枚に収める。
+ * 下余白が狭いと、プリンタによっては合計の行が用紙の外に切れる。
+ */
+function fitSheetXml(xml: string) {
+  if (!/fitToPage="1"/.test(xml)) {
+    if (/<pageSetUpPr\b/.test(xml)) {
+      xml = xml.replace(/<pageSetUpPr\b[^>]*\/?>/, (tag) =>
+        /fitToPage=/.test(tag) ? tag.replace(/fitToPage="[^"]*"/, 'fitToPage="1"') : tag.replace(/<pageSetUpPr\b/, '<pageSetUpPr fitToPage="1"')
+      );
+    } else if (/<sheetPr\b[^>]*\/>/.test(xml)) {
+      xml = xml.replace(/<sheetPr\b([^>]*)\/>/, '<sheetPr$1><pageSetUpPr fitToPage="1"/></sheetPr>');
+    } else if (/<sheetPr\b/.test(xml)) {
+      xml = xml.replace(/<sheetPr\b[^>]*>/, (tag) => `${tag}<pageSetUpPr fitToPage="1"/>`);
+    } else {
+      xml = xml.replace(/<dimension\b/, '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension');
+    }
+  }
+  const rewriteSetup = (attrs: string) => {
+    const paper = attrs.match(/paperSize="[^"]*"/)?.[0] ?? 'paperSize="9"';
+    const orient = attrs.match(/orientation="[^"]*"/)?.[0] ?? 'orientation="portrait"';
+    const scale = attrs.match(/scale="[^"]*"/)?.[0] ?? 'scale="100"';
+    return `<pageSetup ${paper} ${scale} ${orient} fitToWidth="1" fitToHeight="1"/>`;
+  };
+  xml = xml.replace(/<pageSetup\b([^>]*)\/>/, (_all, attrs: string) => rewriteSetup(attrs));
+  xml = xml.replace(/<pageSetup\b([^>]*)>[\s\S]*?<\/pageSetup>/, (_all, attrs: string) => rewriteSetup(attrs));
+  xml = xml.replace(/<pageMargins\b[^>]*\/>/, (tag) => {
+    // 0.6インチ（約15mm）。これより狭い下余白は、余白設定の広いプリンタで切れる
+    const bottom = Math.max(marginNumber(tag, 'bottom'), 0.6);
+    const value = (name: string) => `${name}="${name === 'bottom' ? bottom : marginNumber(tag, name)}"`;
+    return `<pageMargins ${value('left')} ${value('right')} ${value('top')} ${value('bottom')} ${value('header')} ${value('footer')}/>`;
+  });
+  return xml;
+}
+
+/** ひな形に埋め込まれたプリンタ設定を外し、どのパソコンでも同じ余白で1枚に収める */
+async function fitWorkbookToPrinter(buffer: Buffer) {
+  const zip = await JSZip.loadAsync(buffer);
+  const sheets = Object.keys(zip.files).filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name));
+  for (const name of sheets) {
+    zip.file(name, fitSheetXml(await zip.file(name)!.async('string')));
+    const relsPath = name.replace('worksheets/', 'worksheets/_rels/').replace(/\.xml$/, '.xml.rels');
+    const rels = zip.file(relsPath);
+    if (!rels) continue;
+    const relsXml = (await rels.async('string')).replace(/<Relationship\b[^>]*relationships\/printerSettings[^>]*\/>/g, '');
+    zip.file(relsPath, relsXml);
+  }
+  return Buffer.from(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+}
+
 /** ページごとの完成ブックを、同じ印刷設定の複数シートにまとめる */
 async function combinePages(buffers: Buffer[], printArea: string) {
+  buffers = await Promise.all(buffers.map((buffer) => fitWorkbookToPrinter(buffer)));
   if (buffers.length === 1) return buffers[0];
   const base = await JSZip.loadAsync(buffers[0]);
   const items = sharedItems(await base.file('xl/sharedStrings.xml')!.async('string'));
