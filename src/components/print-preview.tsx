@@ -122,7 +122,8 @@ function fontStack(name: string) {
 
 function bookCss(cell: SheetCell, scale: number) {
   const valign = cell.valign === 'center' ? 'middle' : cell.valign === 'top' ? 'top' : 'bottom';
-  const align = cell.align === 'center' || cell.align === 'right' ? cell.align : 'left';
+  const horizontal = cell.align === 'distributed' ? 'center' : cell.align;
+  const align = horizontal === 'center' || horizontal === 'right' ? horizontal : 'left';
   return {
     fontSize: `${(Number(cell.size) * scale) / 100}pt`,
     fontWeight: cell.bold ? 800 : 400,
@@ -304,7 +305,8 @@ function FitLines({ cell, text, scale }: { cell: SheetCell; text: string; scale:
   const ref = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const lines = text.split(/\r\n|\n|\r/);
-  const origin = cell.align === 'center' ? 'center top' : cell.align === 'right' ? 'right top' : 'left top';
+  const centered = cell.align === 'center' || cell.align === 'distributed';
+  const origin = centered ? 'center top' : cell.align === 'right' ? 'right top' : 'left top';
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -327,6 +329,8 @@ function FitLines({ cell, text, scale }: { cell: SheetCell; text: string; scale:
             wordBreak: 'keep-all',
             width: 'max-content',
             maxWidth: 'none',
+            marginLeft: centered || cell.align === 'right' ? 'auto' : undefined,
+            marginRight: centered ? 'auto' : undefined,
             fontSize: `${(cell.size * scale) / 100}pt`,
             fontWeight: cell.bold ? 800 : 400,
             transform: zoom < 0.995 ? `scale(${zoom})` : undefined,
@@ -366,6 +370,95 @@ function SheetSpill({ cell, text, scale }: { cell: SheetCell; text: string; scal
     <span style={style}>
       <CellText cell={cell} text={text} scale={scale} />
     </span>
+  );
+}
+
+function DrawingText({
+  lines,
+  size,
+  fontScale,
+  box,
+  framed,
+  stroke,
+  strokeWidth,
+}: {
+  lines: string[];
+  size: number;
+  fontScale: number;
+  box: CSSProperties;
+  framed: boolean;
+  stroke?: string;
+  strokeWidth?: number;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const label = lines.length <= 1 ? lines[0] || '' : '';
+  const compact = lines.length <= 1 && [...label].length > 0 && [...label].length <= 16;
+  useLayoutEffect(() => {
+    if (!compact) return;
+    const el = ref.current;
+    const line = el?.firstElementChild as HTMLElement | null;
+    if (!el || !line) return;
+    const width = el.clientWidth;
+    const need = width > 0 && line.scrollWidth > width + 1 ? width / line.scrollWidth : 1;
+    const next = Math.max(0.6, need);
+    setZoom((prev) => (Math.abs(prev - next) < 0.015 ? prev : next));
+  }, [compact, label, fontScale, box.width, box.height]);
+  return (
+    <div
+      ref={ref}
+      style={{
+        ...box,
+        zIndex: 3,
+        boxSizing: 'border-box',
+        padding: compact ? '0.5pt 1pt' : '2pt 7pt',
+        overflow: 'hidden',
+        fontSize: `${(size * fontScale) / 100}pt`,
+        ...(framed
+          ? {
+              border: `${strokeWidth || 1}px solid ${stroke || '#000'}`,
+              textAlign: 'center' as const,
+              display: 'flex',
+              flexDirection: 'column' as const,
+              justifyContent: 'center',
+            }
+          : {}),
+        fontWeight: 500,
+        lineHeight: compact ? 1 : 1.35,
+        whiteSpace: compact ? 'nowrap' : 'pre-wrap',
+        color: '#000',
+      }}
+    >
+      {lines.map((line, i) => {
+        const parked = /^[\s\u3000]{6,}(\S{1,12})$/.exec(line);
+        if (parked) {
+          return (
+            <div key={i} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+              {parked[1]}
+            </div>
+          );
+        }
+        return (
+          <div
+            key={i}
+            style={
+              compact
+                ? {
+                    whiteSpace: 'nowrap',
+                    width: 'max-content',
+                    marginLeft: 'auto',
+                    marginRight: 'auto',
+                    transform: zoom < 0.995 ? `scale(${zoom})` : undefined,
+                    transformOrigin: 'center center',
+                  }
+                : undefined
+            }
+          >
+            {line || '\u00a0'}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -525,8 +618,12 @@ function FormPage({
                 const noteCell = /\{\{\s*備考\s*\}\}/.test(source);
                 // 罫線のある表のマス目だけ切り詰め、罫線のない文章（振込先・会社情報など）は折り返し／はみ出して表示する
                 const clipCell = clip && Boolean(edges.left || edges.right || edges.top || edges.bottom);
+                const boxed = Boolean(edges.left || edges.right || edges.top || edges.bottom);
                 const shrink = Boolean(cell.shrink);
                 const keepLines = /[\r\n]/.test(text);
+                // 枠つきの短い文字は、隣のマスに隠れて欠けないよう枠の中へ縮める
+                const contain = boxed && !noteCell && !cell.wrap && !keepLines && Boolean(text);
+                const fit = shrink || contain;
                 const flow = noteCell
                   ? {
                       whiteSpace: 'pre-wrap' as const,
@@ -537,7 +634,7 @@ function FormPage({
                       textAlign: 'left' as const,
                       lineHeight: 1.25,
                     }
-                  : shrink
+                  : fit
                   ? { whiteSpace: 'nowrap' as const, wordBreak: 'keep-all' as const, overflowWrap: 'normal' as const, overflow: 'hidden' as const }
                   : keepLines
                   ? { whiteSpace: 'pre' as const, wordBreak: 'keep-all' as const, overflowWrap: 'normal' as const, overflow: 'hidden' as const }
@@ -565,8 +662,9 @@ function FormPage({
                         : {}),
                       WebkitPrintColorAdjust: 'exact',
                       printColorAdjust: 'exact',
-                      position: !noteCell && !clipCell && text && !cell.wrap && !shrink ? 'relative' : undefined,
-                      ...(noteCell || clipCell || cell.wrap || shrink
+                      position: !noteCell && !clipCell && text && !cell.wrap && !fit ? 'relative' : undefined,
+                      ...(contain ? { padding: '0.4mm 0.8mm' } : {}),
+                      ...(noteCell || clipCell || cell.wrap || fit
                         ? { overflow: 'hidden' as const }
                         : text
                           ? { overflow: 'visible' as const }
@@ -574,7 +672,7 @@ function FormPage({
                       textOverflow: clipCell ? 'clip' : undefined,
                     }}
                   >
-                    {shrink && text ? (
+                    {fit && text ? (
                       <FitLines cell={cell} text={text} scale={fontScale} />
                     ) : noteCell || clipCell ? (
                       <CellText cell={cell} text={text} scale={fontScale} />
@@ -651,42 +749,16 @@ function FormPage({
           );
         }
         return (
-          <div
+          <DrawingText
             key={index}
-            style={{
-              ...box,
-              zIndex: 3,
-              boxSizing: 'border-box',
-              padding: '2pt 7pt',
-              overflow: 'hidden',
-              fontSize: `${(item.size * fontScale) / 100}pt`,
-              ...(layout.fixedImages && item.stroke
-                ? {
-                    border: `${item.strokeWidth || 1}px solid ${item.stroke}`,
-                    textAlign: 'center' as const,
-                    display: 'flex',
-                    flexDirection: 'column' as const,
-                    justifyContent: 'center',
-                  }
-                : {}),
-              fontWeight: 500,
-              lineHeight: 1.35,
-              whiteSpace: 'pre-wrap',
-              color: '#000',
-            }}
-          >
-            {item.lines.map((line, i) => {
-              const parked = /^[\s\u3000]{6,}(\S{1,12})$/.exec(line);
-              if (parked) {
-                return (
-                  <div key={i} style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                    {parked[1]}
-                  </div>
-                );
-              }
-              return <div key={i}>{line || '\u00a0'}</div>;
-            })}
-          </div>
+            lines={item.lines}
+            size={item.size}
+            fontScale={fontScale}
+            box={box}
+            framed={Boolean(layout.fixedImages && item.stroke)}
+            stroke={item.stroke}
+            strokeWidth={item.strokeWidth}
+          />
         );
       })}
       </div>

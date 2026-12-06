@@ -9,6 +9,7 @@ New-Item -ItemType Directory -Path $target -Force | Out-Null
 $helper = Join-Path $target 'invoice-pdf-helper.ps1'
 Copy-Item -LiteralPath (Join-Path $here 'invoice-pdf-helper.ps1') -Destination $helper -Force
 Unblock-File -LiteralPath $helper -ErrorAction SilentlyContinue
+Unblock-File -LiteralPath $MyInvocation.MyCommand.Path -ErrorAction SilentlyContinue
 
 $startup = [Environment]::GetFolderPath('Startup')
 $link = Join-Path $startup 'クレーンPRO 請求PDF受付.lnk'

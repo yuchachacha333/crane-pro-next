@@ -196,20 +196,30 @@ function Convert-WithExcel([string]$xlsxPath, [string]$pdfPath) {
   $excel = $null
   $book = $null
   try {
-    $excel = New-ExcelCom $excelPath
-    Prepare-Excel $excel
-    try {
-      $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
-    } catch {
+  $excel = New-ExcelCom $excelPath
+  Prepare-Excel $excel
+  # ダウンロード由来の印が付いていると、セキュリティで保護されたビューになり開けない
+  Unblock-File -LiteralPath $xlsxPath -ErrorAction SilentlyContinue
+  try {
+    $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
+    if (-not $book -and $excel.ProtectedViewWindows.Count -ge 1) {
+      $book = $excel.ProtectedViewWindows.Item(1).Edit()
+    }
+  } catch {
       Close-ExcelApp $excel $null
       $excel = $null
       Stop-EmbeddingExcel
-      Clear-WorkbookPrinter $xlsxPath
-      Start-Sleep -Milliseconds 400
-      $excel = New-ExcelCom $excelPath
-      Prepare-Excel $excel
-      $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
+    Clear-WorkbookPrinter $xlsxPath
+    Start-Sleep -Milliseconds 400
+    Unblock-File -LiteralPath $xlsxPath -ErrorAction SilentlyContinue
+    $excel = New-ExcelCom $excelPath
+    Prepare-Excel $excel
+    $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
+    if (-not $book -and $excel.ProtectedViewWindows.Count -ge 1) {
+      $book = $excel.ProtectedViewWindows.Item(1).Edit()
     }
+    }
+    if (-not $book) { throw 'このパソコンでは、セキュリティのため Excel が請求書を開けませんでした。' }
     try {
       $book.ExportAsFixedFormat(0, $pdfPath, 0, $false, $false, [Type]::Missing, [Type]::Missing, $false)
     } catch {
