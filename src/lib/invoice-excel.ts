@@ -4,6 +4,7 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { excelSerial, fitMoney, fitText, shortDate, taxOf, yenText } from '@/lib/invoice-fit';
 import { paginateRows, rowsForLines, type InvoiceSheetRow } from '@/lib/invoice-lines';
+import { fillToeiPage, toeiBranchName, toeiPages, westernCloseDate, withSama } from '@/lib/invoice-toei';
 import type { InvoiceDraft, InvoiceTemplate } from '@/lib/invoice-templates';
 
 function templatePath(fileName: string) {
@@ -213,6 +214,17 @@ async function combinePages(buffers: Buffer[], printArea: string) {
 }
 
 export async function buildInvoiceXlsx(template: InvoiceTemplate, draft: InvoiceDraft) {
+  if (template.id === 'toei') {
+    const bytes = await readFile(templatePath(template.fileName));
+    const header = {
+      closeDate: westernCloseDate(draft.issueDate),
+      branch: toeiBranchName(draft.customerName),
+      staff: withSama(draft.staffName),
+    };
+    const buffers: Buffer[] = [];
+    for (const page of toeiPages(draft)) buffers.push(await fillToeiPage(bytes, header, page));
+    return combinePages(buffers, '$A$1:$X$38');
+  }
   const width = template.lines.columns.description?.maxChars ?? 18;
   const pages = paginateRows(rowsForLines(draft.lines, width), template.lines.pageSize);
   const buffers: Buffer[] = [];

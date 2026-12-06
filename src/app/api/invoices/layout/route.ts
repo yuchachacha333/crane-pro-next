@@ -2,7 +2,8 @@ import { connection } from 'next/server';
 import { InvoiceFitError } from '@/lib/invoice-fit';
 import { loadInvoiceDraft } from '@/lib/invoice-data';
 import { buildInvoiceXlsx } from '@/lib/invoice-excel';
-import { invoiceTemplateFor } from '@/lib/invoice-templates';
+import { invoiceTemplateFor, isPerSiteTemplate } from '@/lib/invoice-templates';
+import { TOEI_LINE_START, TOEI_PAGE_SIZE, toeiPages } from '@/lib/invoice-toei';
 import { layoutsFromXlsx } from '@/lib/sheet-layout';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
@@ -30,8 +31,8 @@ export async function GET(request: Request) {
     if (!customer) return Response.json({ error: '得意先が見つかりません' }, { status: 404 });
     const template = invoiceTemplateFor(String(customer.name || ''), code);
     if (!template) return Response.json({ error: 'この得意先の指定用紙はありません' }, { status: 404 });
-    if (template.id === 'satsuma' && !site) {
-      return Response.json({ error: '薩摩建設の請求書は現場ごとに出します。現場を指定してください' }, { status: 400 });
+    if (isPerSiteTemplate(String(customer.name || ''), code) && !site) {
+      return Response.json({ error: 'この得意先の請求書は現場ごとに出します。現場を指定してください' }, { status: 400 });
     }
 
     const draft = await loadInvoiceDraft(template, code, start, end, site || undefined);
@@ -41,7 +42,16 @@ export async function GET(request: Request) {
     const xlsx = await buildInvoiceXlsx(template, draft);
     const { cells, lines } = template;
     const money: string[] = [];
-    if (lines.columns.amount) {
+    const datesBySheet: { cell: string; iso: string }[][] = [];
+    if (template.id === 'toei') {
+      for (let index = 0; index < TOEI_PAGE_SIZE; index += 1) money.push(`P${TOEI_LINE_START + index}`);
+      money.push('P32', 'P34', 'N36', 'E19');
+      for (const page of toeiPages(draft)) {
+        datesBySheet.push(
+          page.flatMap((row, index) => (row.start ? [{ cell: `R${TOEI_LINE_START + index}`, iso: row.start }] : []))
+        );
+      }
+    } else if (lines.columns.amount) {
       for (let index = 0; index < lines.pageSize; index += 1) {
         money.push(`${lines.columns.amount.column}${lines.startRow + index}`);
       }
@@ -50,6 +60,7 @@ export async function GET(request: Request) {
     const layouts = await layoutsFromXlsx(xlsx, template.fileName, {
       money,
       date: cells.issueDate ? { cell: cells.issueDate.cell, iso: draft.issueDate } : undefined,
+      datesBySheet,
     });
     return Response.json(
       {

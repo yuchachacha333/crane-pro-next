@@ -9,7 +9,7 @@ import { billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
 import { isSumitomoCustomer, type InvoiceLine, type SumitomoLine } from '@/lib/invoice-sheet';
-import { invoiceTemplateFor, isSatsumaCustomer } from '@/lib/invoice-templates';
+import { invoiceTemplateFor, isPerSiteTemplate } from '@/lib/invoice-templates';
 import type { SheetLayout } from '@/lib/sheet-layout';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
@@ -73,13 +73,11 @@ function invoicePdfName(site: string, month: number) {
   return `${safe} ${month}月分請求書.pdf`;
 }
 
-function satsumaMail(person: string, site: string, month: number) {
-  const name = person.replace(/様$/, '').trim() || 'ご担当者';
+function companyMail(lines: string[], site: string, month: number) {
   return {
     subject: `${month}月分請求書　山科重機工業`,
     body: [
-      '薩摩建設株式会社',
-      `${name}様`,
+      ...lines,
       '',
       'いつも大変お世話になっております。',
       `${site}の${month}月分請求書を添付させていただきます。`,
@@ -94,6 +92,17 @@ function satsumaMail(person: string, site: string, month: number) {
     ].join('\r\n'),
     fileName: invoicePdfName(site, month),
   };
+}
+
+function satsumaMail(person: string, site: string, month: number) {
+  const name = person.replace(/様$/, '').trim() || 'ご担当者';
+  return companyMail(['薩摩建設株式会社', `${name}様`], site, month);
+}
+
+function toeiMail(person: string, site: string, month: number, customerName: string) {
+  const name = person.replace(/様$/, '').trim() || 'ご担当者';
+  const branch = customerName.normalize('NFKC').split('東栄住宅')[1]?.trim() || '';
+  return companyMail(['株式会社　東栄住宅', ...(branch ? [branch] : []), `${name}様`], site, month);
 }
 
 // 売上合計(total_sales_amount)は「基本＋付帯」で保存されるため、付帯を二重に足さない。
@@ -490,7 +499,7 @@ export default function BillingClient() {
   }
 
   function bySite(group: { name: string; code: string }) {
-    return isSumitomoCustomer(group.code) || isSatsumaCustomer(group.name, group.code);
+    return isSumitomoCustomer(group.code) || isPerSiteTemplate(group.name, group.code);
   }
 
   async function loadTemplateLayouts(group: Group, siteName?: string) {
@@ -629,7 +638,9 @@ export default function BillingClient() {
     try {
       const { layouts, staff, email, xlsx } = await loadTemplateLayouts(group, site?.name);
       const month = Number(period.end.slice(5, 7));
-      const mail = satsumaMail(staff, site?.name || siteLabelOf(group), month);
+      const templateId = invoiceTemplateFor(group.name, group.code)?.id;
+      const place = site?.name || siteLabelOf(group);
+      const mail = templateId === 'toei' ? toeiMail(staff, place, month, group.name) : satsumaMail(staff, place, month);
       const gmail = new URL('https://mail.google.com/mail/');
       gmail.searchParams.set('view', 'cm');
       gmail.searchParams.set('fs', '1');
@@ -928,8 +939,8 @@ export default function BillingClient() {
             <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100">
               {isSumitomoCustomer(selected.code) ? (
                 <p className="text-xs font-bold text-slate-600">先頭の「この工事の請求書」から、工事コードごとに印刷します。</p>
-              ) : isSatsumaCustomer(selected.name, selected.code) ? (
-                <p className="text-xs font-bold text-slate-600">現場ごとの「この現場の請求書」から印刷します。件名は現場名です。</p>
+              ) : isPerSiteTemplate(selected.name, selected.code) ? (
+                <p className="text-xs font-bold text-slate-600">現場ごとの「この現場の請求書」から印刷します。</p>
               ) : invoiceTemplateFor(selected.name, selected.code) ? (
                 <>
                   <button
@@ -969,7 +980,7 @@ export default function BillingClient() {
               <h2 className="text-xl font-extrabold">{selected.name}</h2>
               {selected.address && <p className="text-sm font-bold text-slate-600">{selected.address}</p>}
               <p className="text-sm font-bold text-slate-500">
-                {isSumitomoCustomer(selected.code) ? '工事コード別の請求' : isSatsumaCustomer(selected.name, selected.code) || detail?.mode === 'site' ? '現場別の請求' : '請求明細'}　{selected.jobs.length}件　{amountLabel(selected)}
+                {isSumitomoCustomer(selected.code) ? '工事コード別の請求' : isPerSiteTemplate(selected.name, selected.code) || detail?.mode === 'site' ? '現場別の請求' : '請求明細'}　{selected.jobs.length}件　{amountLabel(selected)}
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -987,7 +998,7 @@ export default function BillingClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {detail?.mode === 'site' || isSatsumaCustomer(selected.name, selected.code)
+                  {detail?.mode === 'site' || isPerSiteTemplate(selected.name, selected.code)
                     ? selected.sites.map((site, index) => (
                         <React.Fragment key={`${site.jobCode}:${site.name}:${index}`}>
                           <tr className="border-t-2 border-slate-300 bg-slate-100">
@@ -1001,7 +1012,7 @@ export default function BillingClient() {
                                   この工事の請求書
                                 </button>
                               )}
-                              {isSatsumaCustomer(selected.name, selected.code) && (
+                              {isPerSiteTemplate(selected.name, selected.code) && (
                                 <>
                                   <button
                                     type="button"
@@ -1073,7 +1084,7 @@ export default function BillingClient() {
                     <div className="mt-1 text-sm font-bold text-slate-600">
                       {group.jobs.length}件
                       {isSumitomoCustomer(group.code) ? `　${group.sites.length}工事` : ''}
-                      {isSatsumaCustomer(group.name, group.code) ? `　${group.sites.length}現場` : ''}　
+                      {isPerSiteTemplate(group.name, group.code) ? `　${group.sites.length}現場` : ''}　
                       <span className="font-black text-slate-900">{amountLabel(group)}</span>
                     </div>
                   </div>
@@ -1083,7 +1094,7 @@ export default function BillingClient() {
                       onClick={() => setDetail({ code: group.code, mode: bySite(group) ? 'site' : 'flat' })}
                       className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold text-slate-800 hover:bg-slate-50"
                     >
-                      {isSumitomoCustomer(group.code) ? '工事別の請求明細' : isSatsumaCustomer(group.name, group.code) ? '現場別の請求明細' : '請求明細'}
+                      {isSumitomoCustomer(group.code) ? '工事別の請求明細' : isPerSiteTemplate(group.name, group.code) ? '現場別の請求明細' : '請求明細'}
                     </button>
                     {!bySite(group) && (
                       <button
@@ -1124,7 +1135,7 @@ export default function BillingClient() {
                     ) : null}
                   </div>
                 </div>
-                {isSatsumaCustomer(group.name, group.code) && (
+                {isPerSiteTemplate(group.name, group.code) && (
                   <ul className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50">
                     {group.sites.map((site, index) => {
                       const done = isIssued(group.code, siteJobKey(site));

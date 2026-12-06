@@ -6,6 +6,10 @@ export type InvoiceLine = {
   price: number | null;
   amount: number;
   note: string;
+  /** 東栄住宅の現場No。工事コード（請求書） */
+  jobCode?: string;
+  /** 付帯の続き行は現場No・現場名を空ける */
+  showSite?: boolean;
 };
 
 export type InvoiceDraft = {
@@ -89,6 +93,18 @@ export const INVOICE_TEMPLATES: InvoiceTemplate[] = [
       },
     },
   },
+  {
+    id: 'toei',
+    fileName: '東栄住宅請求書.xlsx',
+    sheetName: '施工課用　原本',
+    match: { nameIncludes: ['東栄住宅'] },
+    cells: {},
+    lines: {
+      startRow: 23,
+      pageSize: 8,
+      columns: {},
+    },
+  },
 ];
 
 function sameCode(left: string, right: string) {
@@ -98,6 +114,16 @@ function sameCode(left: string, right: string) {
 
 export function isSatsumaCustomer(name: string, code: string) {
   return invoiceTemplateFor(name, code)?.id === 'satsuma';
+}
+
+export function isToeiCustomer(name: string, code: string) {
+  return invoiceTemplateFor(name, code)?.id === 'toei';
+}
+
+/** 薩摩建設・東栄住宅のように、現場ごとの指定用紙で出す得意先 */
+export function isPerSiteTemplate(name: string, code: string) {
+  const id = invoiceTemplateFor(name, code)?.id;
+  return id === 'satsuma' || id === 'toei';
 }
 
 export function invoiceTemplateFor(name: string, code: string): InvoiceTemplate | undefined {

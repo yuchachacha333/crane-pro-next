@@ -25,13 +25,13 @@ body {
 }
 
 /* PCの広い純白は輝度が高く、長時間だと目が疲れる。
-   画面だけ、下地とカードを暖色の薄墨にして白い面の発光を落とす。
+   画面だけ、下地とカードを青みのない薄い灰色にして発光を落とす。
    スマホは現場で見るので明るいまま。印刷の用紙も白のまま。 */
 @media screen and (min-width: 768px) {
   :root {
-    --background: #cfcabf;
-    --paper: #e6e1d6;
-    --paper-sunk: #dbd6cb;
+    --background: #e6e8ee;
+    --paper: #f4f6f8;
+    --paper-sunk: #eef1f4;
   }
 
   body {
@@ -51,7 +51,7 @@ body {
   }
 
   .bg-white\/60 {
-    background-color: rgb(230 225 214 / 0.6);
+    background-color: rgb(244 246 248 / 0.6);
   }
 
   .bg-slate-50,
@@ -62,7 +62,7 @@ body {
 
   /* 下地を沈めた分、補助の灰色文字が薄くならないよう一段濃くする */
   .text-slate-500 {
-    color: #3e4c5c;
+    color: #4d5b6a;
   }
 
   input:not([class*='bg-']):not([type='checkbox']):not([type='radio']),

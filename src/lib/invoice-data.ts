@@ -8,6 +8,7 @@ type JobRow = {
   customer_code: string | null;
   customer_name: string | null;
   site_name: string | null;
+  client_job_code?: string | null;
   contact_name?: string | null;
   requested_model: string | null;
   unit_price: number | null;
@@ -20,7 +21,7 @@ type JobRow = {
   shift_type?: string | null;
 };
 
-type ExtraRow = { name: string; amount: number };
+type ExtraRow = { name: string; amount: number; quantity: number; unitPrice: number | null };
 
 function sameCode(left: string, right: string) {
   if (left === right) return true;
@@ -74,7 +75,7 @@ export async function loadInvoiceDraft(
   if (!named) throw new Error('得意先が見つかりません');
 
   let columns =
-    'id, work_date, customer_code, customer_name, site_name, contact_name, requested_model, shift_type, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, is_day_off, start_time';
+    'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, is_day_off, start_time';
   let jobsRes = await supabase
     .from('dispatches')
     .select(columns)
@@ -101,6 +102,15 @@ export async function loadInvoiceDraft(
   }
   if (jobsRes.error && /contact_name/i.test(jobsRes.error.message)) {
     columns = columns.replace(', contact_name', '');
+    jobsRes = await supabase
+      .from('dispatches')
+      .select(columns)
+      .eq('company_id', companyId)
+      .gte('work_date', start)
+      .lte('work_date', end);
+  }
+  if (jobsRes.error && /client_job_code/i.test(jobsRes.error.message)) {
+    columns = columns.replace(', client_job_code', '');
     jobsRes = await supabase
       .from('dispatches')
       .select(columns)
@@ -136,12 +146,17 @@ export async function loadInvoiceDraft(
     if (extraRes.error) break;
     for (const line of extraRes.data ?? []) {
       const quantity = Number(line.quantity ?? 1);
-      const unitPrice = Number(line.unit_price ?? 0);
-      const amount = line.amount != null ? Number(line.amount) : quantity * unitPrice;
+      const unitPrice = line.unit_price == null || line.unit_price === '' ? null : Number(line.unit_price);
+      const amount = line.amount != null ? Number(line.amount) : (unitPrice ?? 0) * (Number.isFinite(quantity) ? quantity : 0);
       if (!amount && !line.item_name) continue;
       const id = String(line.dispatch_id);
       const list = extras.get(id) ?? [];
-      list.push({ name: String(line.item_name || '付帯'), amount });
+      list.push({
+        name: String(line.item_name || '付帯'),
+        amount,
+        quantity: Number.isFinite(quantity) ? quantity : 1,
+        unitPrice: unitPrice != null && Number.isFinite(unitPrice) ? unitPrice : null,
+      });
       extras.set(id, list);
     }
   }
@@ -159,17 +174,52 @@ export async function loadInvoiceDraft(
   );
 
   const lines: InvoiceLine[] = [];
+  const toei = _template.id === 'toei';
   for (const job of jobs) {
     const extraLines = extras.get(job.id) ?? [];
     const extraTotal = extraLines.reduce((sum, line) => sum + line.amount, 0);
-    const base = resolveBasePrice(job, extraTotal, models, remembered) ?? 0;
+    const base = resolveBasePrice(job, extraTotal, models, remembered);
+    const jobCode = String(job.client_job_code || '').trim();
+    if (toei) {
+      const price = base == null ? null : Math.round(base);
+      lines.push({
+        date: job.work_date,
+        site: String(job.site_name || ''),
+        machine: String(job.requested_model || ''),
+        qty: price == null ? null : 1,
+        price,
+        amount: price ?? 0,
+        note: '',
+        jobCode,
+        showSite: true,
+      });
+      for (const extra of extraLines) {
+        const named = extra.name.trim();
+        const priced = extra.unitPrice != null && extra.unitPrice !== 0;
+        const qty = priced ? (extra.quantity > 0 ? extra.quantity : 1) : extra.amount ? 1 : null;
+        const price = priced ? Math.round(extra.unitPrice as number) : extra.amount ? Math.round(extra.amount) : null;
+        if (!named && price == null) continue;
+        lines.push({
+          date: job.work_date,
+          site: String(job.site_name || ''),
+          machine: named || '付帯',
+          qty,
+          price,
+          amount: Math.round((qty ?? 0) * (price ?? 0)),
+          note: '',
+          jobCode,
+          showSite: false,
+        });
+      }
+      continue;
+    }
     lines.push({
       date: job.work_date,
       site: String(job.site_name || ''),
       machine: String(job.requested_model || ''),
       qty: null,
       price: null,
-      amount: Math.round(base),
+      amount: Math.round(base ?? 0),
       note: String(job.invoice_note || ''),
     });
     for (const extra of extraLines) {

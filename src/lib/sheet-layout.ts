@@ -63,6 +63,8 @@ const FILES = new Set([
   '自社請求書.xlsx',
   '自社見積書.xlsx',
   '住友林業ホームエンジニアリング請求書.xlsx',
+  '薩摩建設株式会社請求書.xlsx',
+  '東栄住宅請求書.xlsx',
 ]);
 
 function attr(tag: string, name: string) {
@@ -501,6 +503,7 @@ export async function layoutsFromXlsx(
   format: {
     money: string[];
     date?: { cell: string; iso: string };
+    datesBySheet?: { cell: string; iso: string }[][];
   }
 ): Promise<SheetLayout[]> {
   const zip = await JSZip.loadAsync(xlsx);
@@ -533,12 +536,14 @@ export async function layoutsFromXlsx(
         cell.align = 'right';
       }
     }
-    if (format.date) {
-      const { col, row } = place(format.date.cell);
+    const writeDate = (cellAddress: string, iso: string) => {
+      const { col, row } = place(cellAddress);
       const cell = layout.rows[row]?.cells[col];
-      const m = format.date.iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
-      if (cell && m) cell.text = `${m[1]}年${Number(m[2])}月${Number(m[3])}日`;
-    }
+      const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (cell && match) cell.text = `${match[1]}年${Number(match[2])}月${Number(match[3])}日`;
+    };
+    if (format.date) writeDate(format.date.cell, format.date.iso);
+    for (const item of format.datesBySheet?.[layouts.length] ?? []) writeDate(item.cell, item.iso);
     // Excelの印刷と同じ大きさ・位置にする。表は縮尺どおりの幅で、用紙の左右中央、上は上余白から始める
     const naturalPx = layout.cols.reduce(
       (sum, width) => sum + Math.trunc(((256 * width + Math.trunc(128 / 7)) / 256) * 7),
