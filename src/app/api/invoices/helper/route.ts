@@ -14,7 +14,7 @@ export async function GET() {
   const note = Buffer.concat([
     Buffer.from([0xef, 0xbb, 0xbf]),
     Buffer.from(
-      '1. このフォルダを解凍する。\r\n2. install-invoice-pdf.cmd をダブルクリックする（一度だけ）。\r\n3. 「設定しました」と出れば完了。以後は自動で始まり、窓は出ません。\r\nExcelが入っているパソコンで行ってください。\r\n',
+      '1. このフォルダを解凍する。\r\n2. install-invoice-pdf.cmd をダブルクリックする。\r\n3. 「設定しました」と出れば完了。以後は自動で始まり、窓は出ません。\r\nExcelが開けないパソコンは、Excelを一度手で開いて閉じ、もう一度このインストールを実行してください。\r\n',
       'utf8'
     ),
   ]);

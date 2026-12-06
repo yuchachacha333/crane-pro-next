@@ -151,7 +151,7 @@ export default function BillingClient() {
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [pdfMode, setPdfMode] = useState<'print' | 'mail' | null>(null);
-  const [sheet, setSheet] = useState<{ layouts: SheetLayout[]; title: string; excelPdf?: File | null; gmail?: { href: string; popup: Window | null } } | null>(null);
+  const [sheet, setSheet] = useState<{ layouts: SheetLayout[]; title: string; excelPdf?: File | null; excelNote?: string; gmail?: { href: string; popup: Window | null } } | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const pdfLock = useRef(false);
@@ -514,7 +514,7 @@ export default function BillingClient() {
     return (await response.json()) as { layouts: SheetLayout[]; staff: string; email: string; xlsx: string };
   }
 
-  /** この端末にExcel受付があれば、Excelで作ったPDFを返す。無ければ null */
+  /** この端末にExcel受付があれば、Excelで作ったPDFを返す。受付が無ければ file も error も空 */
   async function excelPdfOf(xlsxBase64: string, name: string) {
     try {
       const bytes = Uint8Array.from(atob(xlsxBase64), (ch) => ch.charCodeAt(0));
@@ -524,10 +524,13 @@ export default function BillingClient() {
         body: new Blob([bytes]),
         signal: AbortSignal.timeout(60000),
       });
-      if (!response.ok) return null;
-      return new File([await response.blob()], name, { type: 'application/pdf' });
+      if (!response.ok) {
+        const text = (await response.text()).replace(/\s+/g, ' ').trim();
+        return { file: null as File | null, error: text || 'このパソコンでは Excel を起動できませんでした。' };
+      }
+      return { file: new File([await response.blob()], name, { type: 'application/pdf' }), error: '' };
     } catch {
-      return null;
+      return { file: null as File | null, error: '' };
     }
   }
 
@@ -617,8 +620,9 @@ export default function BillingClient() {
       const { layouts, xlsx } = await loadTemplateLayouts(group, site?.name);
       const month = Number(period.end.slice(5, 7));
       const name = invoicePdfName(site?.name || siteLabelOf(group), month);
-      const excelPdf = await excelPdfOf(xlsx, name);
-      setSheet({ layouts, excelPdf, title: name.replace(/\.pdf$/, '') });
+      const excel = await excelPdfOf(xlsx, name);
+      if (excel.error) setError(excel.error);
+      setSheet({ layouts, excelPdf: excel.file, excelNote: excel.error, title: name.replace(/\.pdf$/, '') });
     } catch (err) {
       setError(err instanceof Error ? err.message : '請求書を作れませんでした');
     } finally {
@@ -648,10 +652,12 @@ export default function BillingClient() {
       if (email) gmail.searchParams.set('to', email);
       gmail.searchParams.set('su', mail.subject);
       gmail.searchParams.set('body', mail.body);
-      const excelPdf = await excelPdfOf(xlsx, mail.fileName);
+      const excel = await excelPdfOf(xlsx, mail.fileName);
+      if (excel.error) setError(excel.error);
       setSheet({
         layouts,
-        excelPdf,
+        excelPdf: excel.file,
+        excelNote: excel.error,
         title: mail.fileName.replace(/\.pdf$/, ''),
         gmail: { href: gmail.toString(), popup },
       });
@@ -893,7 +899,7 @@ export default function BillingClient() {
               <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
                 Excel受付を入れる
               </a>
-              を一度だけ行ってください。
+              を一度だけ行ってください。Excelが開けないパソコンは、同じ操作をもう一度行ってください。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1227,6 +1233,7 @@ export default function BillingClient() {
         <TemplateInvoice
           layouts={sheet.layouts}
           excelPdf={sheet.excelPdf}
+          excelNote={sheet.excelNote}
           title={sheet.title}
           gmail={sheet.gmail}
           onClose={() => setSheet(null)}

@@ -10,11 +10,6 @@ $helper = Join-Path $target 'invoice-pdf-helper.ps1'
 Copy-Item -LiteralPath (Join-Path $here 'invoice-pdf-helper.ps1') -Destination $helper -Force
 Unblock-File -LiteralPath $helper -ErrorAction SilentlyContinue
 
-$excel = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\excel.exe' -ErrorAction SilentlyContinue
-if (-not $excel) {
-  Write-Host 'このパソコンには Excel が見つかりません。Excel を入れてから、もう一度実行してください。' -ForegroundColor Yellow
-}
-
 $startup = [Environment]::GetFolderPath('Startup')
 $link = Join-Path $startup 'クレーンPRO 請求PDF受付.lnk'
 $shell = New-Object -ComObject WScript.Shell
@@ -33,12 +28,28 @@ Start-Sleep -Milliseconds 500
 Start-Process -FilePath $shortcut.TargetPath -ArgumentList $shortcut.Arguments -WindowStyle Hidden
 
 Start-Sleep -Seconds 2
+$listening = $false
 $tcp = New-Object System.Net.Sockets.TcpClient
 try {
   $tcp.Connect('127.0.0.1', 3100)
-  Write-Host '設定しました。これで、このパソコンでは請求書をExcelの用紙どおりのPDFにできます。' -ForegroundColor Green
+  $listening = $true
 } catch {
-  Write-Host '入れましたが、受付が始まりませんでした。Windowsの警告が出ていないか確認してください。' -ForegroundColor Yellow
+  $listening = $false
 } finally {
   $tcp.Dispose()
+}
+
+$pingLog = Join-Path $env:TEMP 'crane-excel-install-ping.txt'
+& powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File $helper -PingExcel > $pingLog 2>&1
+$excelOk = $LASTEXITCODE -eq 0
+$ping = ''
+if (Test-Path -LiteralPath $pingLog) { $ping = Get-Content -LiteralPath $pingLog -Raw -ErrorAction SilentlyContinue }
+if ($listening -and $excelOk) {
+  Write-Host '設定しました。これで、このパソコンでは請求書をExcelの用紙どおりのPDFにできます。' -ForegroundColor Green
+} elseif (-not $listening) {
+  Write-Host '入れましたが、受付が始まりませんでした。Windowsの警告が出ていないか確認してください。' -ForegroundColor Yellow
+} else {
+  Write-Host '受付は始まりましたが、このパソコンでは Excel を起動できませんでした。' -ForegroundColor Yellow
+  Write-Host ($ping.Trim()) -ForegroundColor Yellow
+  Write-Host 'Excel を一度手で開いて閉じたあと、このインストールをもう一度実行してください。' -ForegroundColor Yellow
 }

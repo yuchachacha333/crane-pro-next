@@ -1,6 +1,6 @@
 ﻿# このパソコンの中だけで動く。127.0.0.1 以外からは接続できない。
 # Excel の「PDFで保存」で、記入済みの請求書を PDF にする。窓は出さず、ログオン時に自動で始まる。
-param([switch]$ExcelMode)
+param([switch]$ExcelMode, [switch]$PingExcel, [switch]$BitnessReady)
 
 $ErrorActionPreference = 'Stop'
 
@@ -12,31 +12,238 @@ function Stop-EmbeddingExcel() {
   }
 }
 
+function Get-ExcelPath {
+  $found = New-Object System.Collections.Generic.List[string]
+  foreach ($key in @(
+    'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\excel.exe',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\excel.exe'
+  )) {
+    $item = Get-Item $key -ErrorAction SilentlyContinue
+    if (-not $item) { continue }
+    $def = $item.GetValue('')
+    $dir = $item.GetValue('Path')
+    if ($def) { $found.Add([string]$def) }
+    if ($dir) { $found.Add((Join-Path ([string]$dir) 'EXCEL.EXE')) }
+  }
+  foreach ($key in @(
+    'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\ClickToRun\Configuration'
+  )) {
+    $item = Get-Item $key -ErrorAction SilentlyContinue
+    if (-not $item) { continue }
+    $install = $item.GetValue('InstallPath')
+    if (-not $install) { continue }
+    foreach ($office in @('Office16', 'Office15')) {
+      $found.Add((Join-Path ([string]$install) "root\$office\EXCEL.EXE"))
+    }
+  }
+  foreach ($path in $found) {
+    if ($path -and (Test-Path -LiteralPath $path)) { return $path }
+  }
+  return $null
+}
+
+function Test-ExeIs32Bit([string]$path) {
+  $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+  try {
+    $reader = New-Object System.IO.BinaryReader($stream)
+    $stream.Position = 0x3C
+    $pe = $reader.ReadInt32()
+    $stream.Position = $pe + 4
+    return $reader.ReadUInt16() -eq 0x14C
+  } finally {
+    $stream.Dispose()
+  }
+}
+
+function Get-PowerShellForExcel {
+  $sys = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $excel = Get-ExcelPath
+  if (-not $excel) { return $sys }
+  $wow = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+  if ((Test-ExeIs32Bit $excel) -and (Test-Path -LiteralPath $wow)) { return $wow }
+  return $sys
+}
+
+function Enter-ExcelBitness {
+  if ($BitnessReady) { return }
+  $target = Get-PowerShellForExcel
+  $mine = (Get-Process -Id $PID).Path
+  if (-not $target -or ($mine -eq $target)) { return }
+  $arg = "-NoProfile -Sta -ExecutionPolicy Bypass -File `"$PSCommandPath`" -BitnessReady"
+  if ($ExcelMode) { $arg += ' -ExcelMode' }
+  if ($PingExcel) { $arg += ' -PingExcel' }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $target
+  $psi.Arguments = $arg
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $stdout = $proc.StandardOutput.ReadToEnd()
+  $stderr = $proc.StandardError.ReadToEnd()
+  $proc.WaitForExit()
+  if ($stdout) { Write-Output $stdout.Trim() }
+  if ($stderr) { [Console]::Error.WriteLine($stderr.Trim()) }
+  exit $proc.ExitCode
+}
+
+function New-ExcelCom([string]$excelPath) {
+  $errorText = ''
+  foreach ($pass in 1, 2) {
+    foreach ($prog in @('Excel.Application', 'Excel.Application.16', 'Excel.Application.15')) {
+      try {
+        return New-Object -ComObject $prog
+      } catch {
+        $errorText = $_.Exception.Message
+      }
+    }
+    if ($pass -eq 1 -and $excelPath) {
+      $proc = Start-Process -FilePath $excelPath -ArgumentList '/automation' -PassThru -WindowStyle Hidden
+      Start-Sleep -Seconds 3
+      Stop-EmbeddingExcel
+      if ($proc -and -not $proc.HasExited) {
+        try { $proc.Kill() } catch {}
+      }
+      Start-Sleep -Milliseconds 500
+    }
+  }
+  throw "このパソコンでは Excel を起動できませんでした。$errorText"
+}
+
+function Prepare-Excel($excel) {
+  $excel.Visible = $false
+  $excel.DisplayAlerts = $false
+  $excel.AskToUpdateLinks = $false
+  $excel.ScreenUpdating = $false
+  try { $excel.AutomationSecurity = 3 } catch {}
+  try { $excel.Interactive = $false } catch {}
+  # 保存されているプリンタがこのパソコンに無いと、開くときに Excel が止まる。問い合わせを止めてから開く。
+  try { $excel.PrintCommunication = $false } catch {}
+}
+
+function Close-ExcelApp($excel, $book) {
+  if ($book) {
+    try { $book.Close($false) | Out-Null } catch {}
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($book) } catch {}
+  }
+  if ($excel) {
+    try { $excel.Quit() | Out-Null } catch {}
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) } catch {}
+  }
+  [GC]::Collect()
+  [GC]::WaitForPendingFinalizers()
+}
+
+function Read-ZipEntryText($entry) {
+  $stream = $entry.Open()
+  $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8, $true)
+  try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
+function Write-ZipEntryText($zip, [string]$name, [string]$text) {
+  $old = $zip.GetEntry($name)
+  if ($old) { $old.Delete() }
+  $entry = $zip.CreateEntry($name)
+  $stream = $entry.Open()
+  $utf8 = New-Object System.Text.UTF8Encoding $false
+  $writer = New-Object System.IO.StreamWriter($stream, $utf8)
+  try { $writer.Write($text) } finally { $writer.Dispose() }
+}
+
+# 他のパソコンのプリンタ設定が残っていると、Excel がファイルを開かないことがある。縮尺と余白の指定は残す。
+function Clear-WorkbookPrinter([string]$xlsxPath) {
+  Add-Type -AssemblyName System.IO.Compression | Out-Null
+  Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
+  $zip = [System.IO.Compression.ZipFile]::Open($xlsxPath, [System.IO.Compression.ZipArchiveMode]::Update)
+  try {
+    $relNames = @()
+    foreach ($entry in $zip.Entries) {
+      if ($entry.FullName -like 'xl/worksheets/_rels/sheet*.xml.rels') { $relNames += $entry.FullName }
+    }
+    $printerIds = @{}
+    foreach ($name in $relNames) {
+      $xml = Read-ZipEntryText ($zip.GetEntry($name))
+      $hits = [regex]::Matches($xml, '<Relationship\b[^>]*Type="[^"]*printerSettings"[^>]*/>')
+      if ($hits.Count -eq 0) { continue }
+      foreach ($hit in $hits) {
+        $id = [regex]::Match($hit.Value, 'Id="(rId\d+)"').Groups[1].Value
+        if ($id) { $printerIds[$id] = $true }
+      }
+      Write-ZipEntryText $zip $name ([regex]::Replace($xml, '<Relationship\b[^>]*Type="[^"]*printerSettings"[^>]*/>', ''))
+    }
+    if ($printerIds.Count -eq 0) { return }
+    $sheetNames = @()
+    foreach ($entry in $zip.Entries) {
+      if ($entry.FullName -like 'xl/worksheets/sheet*.xml') { $sheetNames += $entry.FullName }
+    }
+    foreach ($name in $sheetNames) {
+      $xml = Read-ZipEntryText ($zip.GetEntry($name))
+      foreach ($id in $printerIds.Keys) { $xml = $xml.Replace(" r:id=`"$id`"", '') }
+      Write-ZipEntryText $zip $name $xml
+    }
+  } finally {
+    $zip.Dispose()
+  }
+}
+
 function Convert-WithExcel([string]$xlsxPath, [string]$pdfPath) {
+  $excelPath = Get-ExcelPath
+  if (-not $excelPath) { throw 'このパソコンに Excel が見つかりません。' }
   Stop-EmbeddingExcel
-  Start-Sleep -Milliseconds 300
+  Start-Sleep -Milliseconds 400
   $excel = $null
   $book = $null
   try {
-    $excel = New-Object -ComObject Excel.Application
-    $excel.Visible = $false
-    $excel.DisplayAlerts = $false
-    $excel.AskToUpdateLinks = $false
-    $excel.ScreenUpdating = $false
-    $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
-    # OpenAfterPublish は false。保存ダイアログや2つ目のPDFを出さない。
-    $book.ExportAsFixedFormat(0, $pdfPath, 0, $false, $false, [Type]::Missing, [Type]::Missing, $false)
+    $excel = New-ExcelCom $excelPath
+    Prepare-Excel $excel
+    try {
+      $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
+    } catch {
+      Close-ExcelApp $excel $null
+      $excel = $null
+      Stop-EmbeddingExcel
+      Clear-WorkbookPrinter $xlsxPath
+      Start-Sleep -Milliseconds 400
+      $excel = New-ExcelCom $excelPath
+      Prepare-Excel $excel
+      $book = $excel.Workbooks.Open($xlsxPath, 0, $true)
+    }
+    try {
+      $book.ExportAsFixedFormat(0, $pdfPath, 0, $false, $false, [Type]::Missing, [Type]::Missing, $false)
+    } catch {
+      try { $excel.PrintCommunication = $true } catch {}
+      if (-not (Test-Path -LiteralPath $pdfPath)) {
+        $book.ExportAsFixedFormat(0, $pdfPath, 0, $false, $false, [Type]::Missing, [Type]::Missing, $false)
+      }
+    }
   } finally {
-    if ($book) {
-      try { $book.Close($false) | Out-Null } catch {}
-      try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($book) } catch {}
-    }
-    if ($excel) {
-      try { $excel.Quit() | Out-Null } catch {}
+    Close-ExcelApp $excel $book
+  }
+}
+
+if ($PingExcel -or $ExcelMode) {
+  Enter-ExcelBitness
+}
+
+if ($PingExcel) {
+  try {
+    $path = Get-ExcelPath
+    if (-not $path) { throw 'このパソコンに Excel が見つかりません。' }
+    $excel = New-ExcelCom $path
+    $openBooks = 0
+    try { $openBooks = $excel.Workbooks.Count } catch {}
+    if ($openBooks -gt 0) {
       try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) } catch {}
+    } else {
+      Close-ExcelApp $excel $null
     }
-    [GC]::Collect()
-    [GC]::WaitForPendingFinalizers()
+    Write-Output 'OK'
+    exit 0
+  } catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
   }
 }
 
@@ -46,7 +253,9 @@ if ($ExcelMode) {
     if (-not (Test-Path -LiteralPath $env:CRANE_PDF)) { exit 1 }
     exit 0
   } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    $text = $_.Exception.Message
+    if ($env:CRANE_ERR) { Set-Content -LiteralPath $env:CRANE_ERR -Value $text -Encoding UTF8 }
+    [Console]::Error.WriteLine($text)
     exit 1
   }
 }
@@ -61,21 +270,31 @@ try {
 
 # Excel が固まっても受付ごと止まらないよう、変換は別の窓なしプロセスで行い、45秒で打ち切る。
 function Invoke-ExcelConvert([string]$xlsxPath, [string]$pdfPath) {
+  $excelPath = Get-ExcelPath
+  if (-not $excelPath) { throw 'このパソコンに Excel が見つかりません。' }
+  $errPath = "$pdfPath.err"
   $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = (Get-Process -Id $PID).Path
-  $psi.Arguments = "-NoProfile -Sta -ExecutionPolicy Bypass -File `"$PSCommandPath`" -ExcelMode"
+  $psi.FileName = Get-PowerShellForExcel
+  $psi.Arguments = "-NoProfile -Sta -ExecutionPolicy Bypass -File `"$PSCommandPath`" -ExcelMode -BitnessReady"
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.EnvironmentVariables['CRANE_XLSX'] = $xlsxPath
   $psi.EnvironmentVariables['CRANE_PDF'] = $pdfPath
+  $psi.EnvironmentVariables['CRANE_ERR'] = $errPath
   $child = [System.Diagnostics.Process]::Start($psi)
   if (-not $child.WaitForExit(45000)) {
     Stop-EmbeddingExcel
     try { $child.Kill() } catch {}
-    throw 'Excelが応答しないため中断しました。もう一度押してください。'
+    throw 'Excelが応答しないため中断しました。開いている Excel を閉じて、もう一度押してください。'
   }
   if ($child.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pdfPath)) {
-    throw 'このパソコンの Excel でPDFにできませんでした。'
+    $detail = ''
+    if (Test-Path -LiteralPath $errPath) {
+      $detail = (Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)
+    }
+    $detail = "$detail".Trim()
+    if ($detail) { throw $detail }
+    throw 'このパソコンの Excel で請求書を開けませんでした。'
   }
 }
 

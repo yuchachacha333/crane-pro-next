@@ -39,6 +39,7 @@ export default function TemplateInvoice({
   layouts,
   title,
   excelPdf,
+  excelNote,
   gmail,
   onClose,
   onPrint,
@@ -48,6 +49,8 @@ export default function TemplateInvoice({
   title: string;
   /** Excelで作ったPDF。あれば、それを表示・印刷する */
   excelPdf?: File | null;
+  /** Excel受付はあるが、そのパソコンで Excel を開けなかったときの説明 */
+  excelNote?: string;
   /** 指定があるときは、PDFを保存してからGmailを開く */
   gmail?: { href: string; popup: Window | null };
   onClose: () => void;
@@ -159,11 +162,23 @@ export default function TemplateInvoice({
         {error && <p className="mb-2 text-center text-sm font-bold text-rose-700">{error}</p>}
         {!excelPdf && (
           <p className="mb-3 rounded-xl border-2 border-slate-800 bg-white px-4 py-3 text-center text-sm font-bold leading-relaxed text-slate-900">
-            このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、
-            <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
-              Excel受付を入れる
-            </a>
-            を一度だけ行ってください。
+            {excelNote ? (
+              <>
+                {excelNote} もう一度
+                <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
+                  Excel受付を入れる
+                </a>
+                を実行してください。
+              </>
+            ) : (
+              <>
+                このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、
+                <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
+                  Excel受付を入れる
+                </a>
+                を一度だけ行ってください。
+              </>
+            )}
           </p>
         )}
         {excelPdf ? (
