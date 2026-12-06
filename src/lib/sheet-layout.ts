@@ -15,9 +15,13 @@ export type SheetCell = {
   border: boolean;
   edges: SheetEdges;
   wrap: boolean;
+  /** Excelの「縮小して全体を表示」。折り返さず、はみ出すときだけ文字を縮める */
+  shrink?: boolean;
   formula: boolean;
   fill?: string;
   color?: string;
+  /** セルのフォント名。画面でも同じ書体にして、桁の幅をExcelに近づける */
+  font?: string;
   diag?: boolean;
   runs?: SheetRun[];
 };
@@ -95,33 +99,132 @@ function mm(tag: string, name: string, fallback: number) {
   return value ? Math.round(value * 254) / 10 : fallback;
 }
 
-const THEME_COLORS: Record<string, string> = { '0': '#ffffff', '1': '#000000' };
+// Excel の標準パレット。東栄住宅の見出しは indexed="22"（銀）、合計は indexed="12"（青）
+const INDEXED_COLORS = [
+  '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF',
+  '000000', 'FFFFFF', 'FF0000', '00FF00', '0000FF', 'FFFF00', 'FF00FF', '00FFFF',
+  '800000', '008000', '000080', '808000', '800080', '008080', 'C0C0C0', '808080',
+  '9999FF', '993366', 'FFFFCC', 'CCFFFF', '660066', 'FF8080', '0066CC', 'CCCCFF',
+  '000080', 'FF00FF', 'FFFF00', '00FFFF', '800080', '800000', '008080', '0000FF',
+  '00CCFF', 'CCFFFF', 'CCFFCC', 'FFFF99', '99CCFF', 'FF99CC', 'CC99FF', 'FFCC99',
+  '3366FF', '33CCCC', '99CC00', 'FFCC00', 'FF9900', 'FF6600', '666699', '969696',
+  '003366', '339966', '003300', '333300', '993300', '993366', '333399', '333333',
+];
 
-function colorOf(tag: string): string {
-  if (!tag) return '';
-  const rgb = tag.match(/rgb="([0-9A-Fa-f]{6,8})"/);
-  if (rgb) return '#' + rgb[1].slice(-6);
-  const theme = tag.match(/theme="(\d+)"/);
-  if (theme && THEME_COLORS[theme[1]]) return THEME_COLORS[theme[1]];
-  return '';
+// セルの theme 番号は 0=lt1, 1=dk1。図形の schemeClr は名前で来る
+type WorkbookColors = { index: Record<string, string>; scheme: Record<string, string> };
+
+function blankColors(): WorkbookColors {
+  return {
+    index: { '0': '#ffffff', '1': '#000000' },
+    scheme: { tx1: '#000000', dk1: '#000000', bg1: '#ffffff', lt1: '#ffffff' },
+  };
 }
 
-function fillsOf(styles: string) {
+function applyTint(hex: string, tint: number) {
+  if (!tint || !hex) return hex;
+  const n = Number.parseInt(hex.slice(1), 16);
+  const rgb = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  const max = Math.max(...rgb);
+  const min = Math.min(...rgb);
+  let h = 0;
+  let s = 0;
+  let l = (max + min) / 2;
+  const d = max - min;
+  if (d) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    const [r, g, b] = rgb;
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+  }
+  l = tint < 0 ? l * (1 + tint) : l * (1 - tint) + tint;
+  l = Math.min(1, Math.max(0, l));
+  const hue = (p: number, q: number, t: number) => {
+    let x = t;
+    if (x < 0) x += 1;
+    if (x > 1) x -= 1;
+    if (x < 1 / 6) return p + (q - p) * 6 * x;
+    if (x < 1 / 2) return q;
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+    return p;
+  };
+  let r = l;
+  let g = l;
+  let b = l;
+  if (s) {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue(p, q, h + 1 / 3);
+    g = hue(p, q, h);
+    b = hue(p, q, h - 1 / 3);
+  }
+  const hex2 = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, '0');
+  return `#${hex2(r)}${hex2(g)}${hex2(b)}`;
+}
+
+function colorOf(tag: string, themeIndex: Record<string, string>): string {
+  if (!tag) return '';
+  let base = '';
+  const rgb = tag.match(/rgb="([0-9A-Fa-f]{6,8})"/);
+  if (rgb) base = '#' + rgb[1].slice(-6);
+  else {
+    const theme = tag.match(/theme="(\d+)"/);
+    if (theme && themeIndex[theme[1]]) base = themeIndex[theme[1]];
+    else {
+      const indexed = tag.match(/indexed="(\d+)"/);
+      if (indexed) {
+        const index = Number(indexed[1]);
+        if (index === 64) base = '#000000';
+        else if (index === 65) base = '#ffffff';
+        else if (INDEXED_COLORS[index]) base = '#' + INDEXED_COLORS[index];
+      }
+    }
+  }
+  if (!base) return '';
+  const tint = tag.match(/tint="([^"]+)"/);
+  return applyTint(base, tint ? Number(tint[1]) : 0);
+}
+
+async function loadTheme(zip: JSZip): Promise<WorkbookColors> {
+  const colors = blankColors();
+  const xml = await zipText(zip, /xl\/theme\/theme\d+\.xml$/i);
+  if (!xml) return colors;
+  const block = xml.match(/<a:clrScheme[\s\S]*?<\/a:clrScheme>/)?.[0] || '';
+  for (const name of ['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink']) {
+    const part = block.match(new RegExp(`<a:${name}[\\s>][\\s\\S]*?</a:${name}>`))?.[0] || '';
+    const srgb = part.match(/srgbClr val="([0-9A-Fa-f]{6})"/);
+    const sys = part.match(/lastClr="([0-9A-Fa-f]{6})"/);
+    const hex = (srgb?.[1] || sys?.[1] || '').toLowerCase();
+    if (hex) colors.scheme[name] = '#' + hex;
+  }
+  colors.scheme.tx1 = colors.scheme.dk1 || '#000000';
+  colors.scheme.bg1 = colors.scheme.lt1 || '#ffffff';
+  ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].forEach((name, index) => {
+    if (colors.scheme[name]) colors.index[String(index)] = colors.scheme[name];
+  });
+  return colors;
+}
+
+function fillsOf(styles: string, themeIndex: Record<string, string>) {
   const block = (styles.match(/<fills[\s\S]*?<\/fills>/) || [''])[0];
   return block.split(/<fill>/).slice(1).map((part) => {
     if (!/patternType="solid"/.test(part)) return '';
-    return colorOf((part.match(/<fgColor\b[^>]*\/?>/) || [''])[0]);
+    return colorOf((part.match(/<fgColor\b[^>]*\/?>/) || [''])[0], themeIndex);
   });
 }
 
-function fontsOf(styles: string) {
+function fontsOf(styles: string, themeIndex: Record<string, string>) {
   const block = (styles.match(/<fonts[\s\S]*?<\/fonts>/) || [''])[0];
   return block.split(/<font\b[^>]*>/).slice(1).map((part) => {
     const size = part.match(/<sz[^>]*val="([\d.]+)"/);
+    const name = part.match(/<name[^>]*val="([^"]+)"/);
     return {
       size: size ? Number(size[1]) : 11,
       bold: /<b\/>/.test(part) || /<b [^>]*val="(?:1|true)"/.test(part),
-      color: colorOf((part.match(/<color\b[^>]*\/?>/) || [''])[0]),
+      color: colorOf((part.match(/<color\b[^>]*\/?>/) || [''])[0], themeIndex),
+      name: name ? name[1] : '',
     };
   });
 }
@@ -139,9 +242,9 @@ function bordersOf(styles: string) {
   });
 }
 
-function xfsOf(styles: string) {
+function xfsOf(styles: string, themeIndex: Record<string, string>) {
   const borders = bordersOf(styles);
-  const fills = fillsOf(styles);
+  const fills = fillsOf(styles, themeIndex);
   const block = (styles.match(/<cellXfs[\s\S]*?<\/cellXfs>/) || [''])[0];
   return block.split(/<xf\b/).slice(1).map((part) => {
     const fontId = part.match(/fontId="(\d+)"/);
@@ -159,6 +262,7 @@ function xfsOf(styles: string) {
       align: align ? align[1] : 'left',
       valign: valign ? valign[1] : 'bottom',
       wrap: /wrapText="1"/.test(part),
+      shrink: /shrinkToFit="1"/.test(part),
     };
   });
 }
@@ -212,8 +316,9 @@ function cellStyle(
     align: 'left',
     valign: 'bottom',
     wrap: false,
+    shrink: false,
   };
-  const font = fonts[xf.fontId] || { size: 11, bold: false, color: '' };
+  const font = fonts[xf.fontId] || { size: 11, bold: false, color: '', name: '' };
   return {
     text,
     size: font.size,
@@ -223,9 +328,11 @@ function cellStyle(
     border: !!xf.border,
     edges: xf.edges || { left: '', right: '', top: '', bottom: '' },
     wrap: !!xf.wrap,
+    shrink: !!(xf as { shrink?: boolean }).shrink,
     formula: false,
     fill: (xf as { fill?: string }).fill || '',
     color: font.color || '',
+    font: font.name || '',
     diag: !!(xf as { diag?: boolean }).diag,
   };
 }
@@ -285,9 +392,9 @@ function mergesOf(sheet: string) {
   return merges;
 }
 
-function layoutOf(sheet: string, styles: string, stringsXml: string): SheetLayout {
-  const fonts = fontsOf(styles);
-  const xfs = xfsOf(styles);
+function layoutOf(sheet: string, styles: string, stringsXml: string, themeIndex: Record<string, string>): SheetLayout {
+  const fonts = fontsOf(styles, themeIndex);
+  const xfs = xfsOf(styles, themeIndex);
   const strings = stringsOf(stringsXml);
   const dim = (sheet.match(/<dimension[^>]*ref="[^"]*"/) || [''])[0];
   const end = dim.match(/:([A-Z]+)/);
@@ -356,7 +463,7 @@ function anchorOf(block: string, tag: 'from' | 'to'): Anchor | null {
 }
 
 // 図形（テキストボックス）と画像（印鑑など）を読み取る
-async function drawingsOf(zip: JSZip, layout: SheetLayout, fileName: string) {
+async function drawingsOf(zip: JSZip, layout: SheetLayout, fileName: string, scheme: Record<string, string>) {
   const xml = await zipText(zip, /xl\/drawings\/drawing\d+\.xml$/i);
   if (!xml) return [];
   const relsXml = await zipText(zip, /xl\/drawings\/_rels\/drawing\d+\.xml\.rels$/i);
@@ -393,7 +500,7 @@ async function drawingsOf(zip: JSZip, layout: SheetLayout, fileName: string) {
       r2: to.row,
       ro2: to.rowOff,
     };
-    const paint = shapePaint(block);
+    const paint = shapePaint(block, scheme);
     if (/<xdr:pic>/.test(block)) {
       const rid = block.match(/r:embed="([^"]+)"/)?.[1] || '';
       const target = targets[rid] || '';
@@ -435,29 +542,27 @@ async function drawingsOf(zip: JSZip, layout: SheetLayout, fileName: string) {
   return out;
 }
 
-function schemeColor(value: string) {
-  if (value === 'tx1' || value === 'dk1') return '#000000';
-  if (value === 'bg1' || value === 'lt1') return '#ffffff';
-  return '';
+function schemeColor(value: string, scheme: Record<string, string>) {
+  return scheme[value] || '';
 }
 
-function paintColor(xml: string) {
+function paintColor(xml: string, scheme: Record<string, string>) {
   const rgb = xml.match(/srgbClr val="([0-9A-Fa-f]{6})"/);
   if (rgb) return '#' + rgb[1];
-  const scheme = xml.match(/schemeClr val="([^"]+)"/);
-  return scheme ? schemeColor(scheme[1]) : '';
+  const named = xml.match(/schemeClr val="([^"]+)"/);
+  return named ? schemeColor(named[1], scheme) : '';
 }
 
-function shapePaint(block: string) {
+function shapePaint(block: string, scheme: Record<string, string>) {
   const sp = block.match(/<xdr:spPr>([\s\S]*?)<\/xdr:spPr>/)?.[1] || '';
   const body = sp.replace(/<a:ln\b[\s\S]*?<\/a:ln>/g, '');
   const fillXml = body.match(/<a:solidFill>[\s\S]*?<\/a:solidFill>/)?.[0] || '';
-  const fill = /<a:noFill\/>/.test(body) ? '' : paintColor(fillXml);
+  const fill = /<a:noFill\/>/.test(body) ? '' : paintColor(fillXml, scheme);
   const line = sp.match(/<a:ln\b([^>]*)>([\s\S]*?)<\/a:ln>/);
   const lineXml = line?.[2] || '';
   // 線の太さを書いていない図形は、Excelでは標準の細い線で描かれる
   const width = line ? Number(line[1].match(/\bw="(\d+)"/)?.[1] || 12700) : 0;
-  const stroke = line && !/<a:noFill\/>/.test(lineXml) && width > 0 ? paintColor(lineXml) || '#000000' : '';
+  const stroke = line && !/<a:noFill\/>/.test(lineXml) && width > 0 ? paintColor(lineXml, scheme) || '#000000' : '';
   const adj = Number(sp.match(/name="adj" fmla="val (\d+)"/)?.[1] || 0);
   return {
     stroke,
@@ -483,13 +588,14 @@ export async function readPrintLayout(fileName: string): Promise<SheetLayout> {
     throw new Error(`ひな形「${fileName}」が templates フォルダにありません`);
   }
   const zip = await JSZip.loadAsync(bytes);
+  const colors = await loadTheme(zip);
   const sheet = await zipText(zip, /sheet1\.xml$/i);
   const styles = await zipText(zip, /styles\.xml$/i);
   const strings = await zipText(zip, /sharedStrings\.xml$/i);
   if (!sheet || !styles) throw new Error('ひな形のシートが見つかりません');
-  const layout = layoutOf(sheet, styles, strings);
+  const layout = layoutOf(sheet, styles, strings, colors.index);
   try {
-    layout.drawings = await drawingsOf(zip, layout, fileName);
+    layout.drawings = await drawingsOf(zip, layout, fileName, colors.scheme);
   } catch {
     layout.drawings = [];
   }
@@ -517,16 +623,23 @@ export async function layoutsFromXlsx(
   let drawings: SheetDrawing[] = [];
   try {
     const template = await JSZip.loadAsync(await readFile(path.join(process.cwd(), 'templates', templateFile)));
-    const probe = layoutOf(await zipText(template, /sheet1\.xml$/i), await zipText(template, /styles\.xml$/i), await zipText(template, /sharedStrings\.xml$/i));
-    drawings = await drawingsOf(template, probe, templateFile);
+    const templateColors = await loadTheme(template);
+    const probe = layoutOf(
+      await zipText(template, /sheet1\.xml$/i),
+      await zipText(template, /styles\.xml$/i),
+      await zipText(template, /sharedStrings\.xml$/i),
+      templateColors.index
+    );
+    drawings = await drawingsOf(template, probe, templateFile, templateColors.scheme);
   } catch {
     drawings = [];
   }
+  const colors = await loadTheme(zip);
   const place = (address: string) => ({ col: colIndex(address), row: Number(address.replace(/[A-Z]/g, '')) - 1 });
   const layouts: SheetLayout[] = [];
   for (const item of names) {
     const sheet = await zip.file(item.name)!.async('string');
-    const layout = layoutOf(sheet, styles, strings);
+    const layout = layoutOf(sheet, styles, strings, colors.index);
     layout.drawings = drawings.map((drawing) => ({ ...drawing }));
     for (const address of format.money) {
       const { col, row } = place(address);

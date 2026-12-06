@@ -111,16 +111,26 @@ function customerTone(name: string) {
   return '';
 }
 
+function fontStack(name: string) {
+  if (!name) return undefined;
+  const mincho = name.includes('明朝');
+  const fallback = mincho
+    ? '"Yu Mincho", "Yu Mincho UI", "Hiragino Mincho ProN", serif'
+    : '"Yu Gothic", "Yu Gothic UI", "Hiragino Sans", Meiryo, sans-serif';
+  return `"${name}", ${fallback}`;
+}
+
 function bookCss(cell: SheetCell, scale: number) {
   const valign = cell.valign === 'center' ? 'middle' : cell.valign === 'top' ? 'top' : 'bottom';
   const align = cell.align === 'center' || cell.align === 'right' ? cell.align : 'left';
   return {
     fontSize: `${(Number(cell.size) * scale) / 100}pt`,
     fontWeight: cell.bold ? 800 : 400,
+    fontFamily: fontStack(cell.font || ''),
     textAlign: align as 'left' | 'center' | 'right',
     verticalAlign: valign as 'middle' | 'top' | 'bottom',
     border: cell.border ? '0.75pt solid #000' : '0',
-    whiteSpace: cell.wrap ? ('pre-wrap' as const) : ('nowrap' as const),
+    whiteSpace: cell.wrap && !cell.shrink ? ('pre-wrap' as const) : ('nowrap' as const),
     padding: '0 0.3mm',
     lineHeight: 1.15,
   };
@@ -279,6 +289,46 @@ function CellText({ cell, text, scale }: { cell: SheetCell; text: string; scale:
         </span>
       ))}
     </>
+  );
+}
+
+function FitLines({ cell, text, scale }: { cell: SheetCell; text: string; scale: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const lines = text.split(/\r\n|\n|\r/);
+  const origin = cell.align === 'center' ? 'center top' : cell.align === 'right' ? 'right top' : 'left top';
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const box = el.clientWidth;
+    if (box <= 0) return;
+    let need = 1;
+    for (const child of Array.from(el.children) as HTMLElement[]) {
+      if (child.scrollWidth > box + 1) need = Math.min(need, box / child.scrollWidth);
+    }
+    const next = Math.max(0.5, need);
+    setZoom((prev) => (Math.abs(prev - next) < 0.015 ? prev : next));
+  }, [text, scale]);
+  return (
+    <div ref={ref} style={{ width: '100%', overflow: 'hidden' }}>
+      {lines.map((line, index) => (
+        <div
+          key={index}
+          style={{
+            whiteSpace: 'nowrap',
+            wordBreak: 'keep-all',
+            width: 'max-content',
+            maxWidth: 'none',
+            fontSize: `${(cell.size * scale) / 100}pt`,
+            fontWeight: cell.bold ? 800 : 400,
+            transform: zoom < 0.995 ? `scale(${zoom})` : undefined,
+            transformOrigin: origin,
+          }}
+        >
+          {line || '\u00a0'}
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -467,6 +517,7 @@ function FormPage({
                 const noteCell = /\{\{\s*備考\s*\}\}/.test(source);
                 // 罫線のある表のマス目だけ切り詰め、罫線のない文章（振込先・会社情報など）は折り返し／はみ出して表示する
                 const clipCell = clip && Boolean(edges.left || edges.right || edges.top || edges.bottom);
+                const shrink = Boolean(cell.shrink);
                 const keepLines = /[\r\n]/.test(text);
                 const flow = noteCell
                   ? {
@@ -478,6 +529,8 @@ function FormPage({
                       textAlign: 'left' as const,
                       lineHeight: 1.25,
                     }
+                  : shrink
+                  ? { whiteSpace: 'nowrap' as const, wordBreak: 'keep-all' as const, overflowWrap: 'normal' as const, overflow: 'hidden' as const }
                   : keepLines
                   ? { whiteSpace: 'pre' as const, wordBreak: 'keep-all' as const, overflowWrap: 'normal' as const, overflow: 'hidden' as const }
                   : cell.wrap
@@ -504,8 +557,8 @@ function FormPage({
                         : {}),
                       WebkitPrintColorAdjust: 'exact',
                       printColorAdjust: 'exact',
-                      position: !noteCell && !clipCell && text && !cell.wrap ? 'relative' : undefined,
-                      ...(noteCell || clipCell || cell.wrap
+                      position: !noteCell && !clipCell && text && !cell.wrap && !shrink ? 'relative' : undefined,
+                      ...(noteCell || clipCell || cell.wrap || shrink
                         ? { overflow: 'hidden' as const }
                         : text
                           ? { overflow: 'visible' as const }
@@ -513,7 +566,9 @@ function FormPage({
                       textOverflow: clipCell ? 'clip' : undefined,
                     }}
                   >
-                    {noteCell || clipCell ? (
+                    {shrink && text ? (
+                      <FitLines cell={cell} text={text} scale={fontScale} />
+                    ) : noteCell || clipCell ? (
                       <CellText cell={cell} text={text} scale={fontScale} />
                     ) : keepLines ? (
                       <Letterhead cell={cell} text={text} scale={fontScale} />
