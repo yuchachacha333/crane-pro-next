@@ -434,7 +434,23 @@ function FormPage({
         };
         const top = at(d.r1, d.ro1);
         const bottom = at(d.r2, d.ro2);
-        if (top != null && bottom != null) next[i] = { top, height: Math.max(0, bottom - top) };
+        const minText = d.kind === 'text' ? ((d.size || 10) * scale) / 100 * (96 / 72) * 1.15 : 0;
+        if (top != null && bottom != null) {
+          let boxTop = top;
+          let boxH = Math.max(0, bottom - top);
+          // 高さが無い印は、点の上に文字全体を置く。0のままだと上端だけが下に残る
+          if (minText && boxH < minText - 0.5) {
+            boxTop = Math.max(0, boxTop - (minText - boxH));
+            boxH = minText;
+          }
+          next[i] = { top: boxTop, height: boxH };
+        } else if (minText && top == null) {
+          const last = trs[trs.length - 1] as HTMLElement | undefined;
+          if (last) {
+            const edge = last.offsetTop + last.offsetHeight;
+            next[i] = { top: Math.max(0, edge - minText), height: minText };
+          }
+        }
       });
       setBoxes(next);
       const imgs = [...root.querySelectorAll('img')];
@@ -527,6 +543,53 @@ function FormPage({
                 const clipCell = clip && Boolean(edges.left || edges.right || edges.top || edges.bottom);
                 const shrink = Boolean(cell.shrink);
                 const keepLines = /[\r\n]/.test(text);
+                // 請求書は行の高さをExcelのまま固定する。書体で行が伸びると、印が下へずれて上端だけ残る
+                if (layout.fixedImages) {
+                  const valign = cell.valign === 'center' ? 'center' : cell.valign === 'top' ? 'flex-start' : 'flex-end';
+                  return (
+                    <td
+                      key={col}
+                      colSpan={merge && merge.cols > 1 ? merge.cols : undefined}
+                      rowSpan={merge && merge.rows > 1 ? merge.rows : undefined}
+                      style={{
+                        borderLeft: edgeWidth(edges.left),
+                        borderRight: edgeWidth(edges.right),
+                        borderTop: edgeWidth(edges.top),
+                        borderBottom: edgeWidth(edges.bottom),
+                        padding: 0,
+                        position: 'relative',
+                        overflow: 'hidden',
+                        fontSize: 0,
+                        lineHeight: 0,
+                        ...(cell.fill ? { background: cell.fill } : {}),
+                        ...(cell.diag
+                          ? {
+                              backgroundImage:
+                                'linear-gradient(to top left, transparent calc(50% - 0.5px), #000 calc(50% - 0.5px), #000 calc(50% + 0.5px), transparent calc(50% + 0.5px))',
+                            }
+                          : {}),
+                        WebkitPrintColorAdjust: 'exact',
+                        printColorAdjust: 'exact',
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          overflow: 'hidden',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: valign,
+                          padding: '0 0.3mm',
+                          fontFamily: fontStack(cell.font || ''),
+                          color: cell.color || '#000',
+                        }}
+                      >
+                        {text ? <FitLines cell={cell} text={text} scale={fontScale} /> : null}
+                      </div>
+                    </td>
+                  );
+                }
                 const flow = noteCell
                   ? {
                       whiteSpace: 'pre-wrap' as const,
@@ -609,7 +672,7 @@ function FormPage({
         }
         // 文字の枠と罫線の枠は別々に保存されていて少しずれるので、文字は罫線の枠に重ねる
         let geoIndex = index;
-        if (item.kind === 'text') {
+        if (item.kind === 'text' && !layout.fixedImages) {
           const frame = all.findIndex(
             (other) =>
               other.kind === 'box' &&
@@ -657,20 +720,22 @@ function FormPage({
               ...box,
               zIndex: 3,
               boxSizing: 'border-box',
-              padding: '2pt 7pt',
+              padding: layout.fixedImages && item.lines.join('').trim().length <= 2 ? 0 : '2pt 7pt',
               overflow: 'hidden',
               fontSize: `${(item.size * fontScale) / 100}pt`,
-              ...(layout.fixedImages && item.stroke
+              ...(layout.fixedImages
                 ? {
-                    border: `${item.strokeWidth || 1}px solid ${item.stroke}`,
-                    textAlign: 'center' as const,
+                    fontFamily: fontStack('ＭＳ 明朝'),
+                    border: item.stroke ? `${item.strokeWidth || 1}px solid ${item.stroke}` : undefined,
+                    textAlign: (item.align || 'left') as 'left' | 'center' | 'right',
                     display: 'flex',
                     flexDirection: 'column' as const,
-                    justifyContent: 'center',
+                    justifyContent: item.anchor === 'ctr' ? 'center' : item.anchor === 'b' ? 'flex-end' : 'flex-start',
+                    alignItems: item.align === 'center' ? 'center' : item.align === 'right' ? 'flex-end' : 'flex-start',
                   }
                 : {}),
               fontWeight: 500,
-              lineHeight: 1.35,
+              lineHeight: 1.15,
               whiteSpace: 'pre-wrap',
               color: '#000',
             }}
@@ -986,8 +1051,8 @@ function printPages() {
     `.native-print-page+.native-print-page{break-before:page;page-break-before:always}` +
     `.native-print-sheet{position:absolute!important;left:1%!important;top:0!important;box-shadow:none!important;margin:0!important;overflow:hidden!important;box-sizing:border-box!important;width:${sheetW}!important;height:${sheetH}!important;min-height:0!important;transform:scale(.98)!important;transform-origin:top left!important}` +
     `.native-single .native-print-sheet{left:0!important;transform:none!important}` +
-    // 余白を広くしているパソコンでも、請求書の下が用紙の外に出ないように一回り小さく中央に置く
-    `.native-print-sheet[data-exact="1"]{left:5%!important;top:5%!important;transform:scale(.9)!important;transform-origin:top left!important}` +
+    // 請求書は用紙の中に余白を取ってある。さらに縮めると、パソコンによって横だけ小さくなる
+    `.native-print-sheet[data-exact="1"]{left:0!important;top:0!important;transform:none!important}` +
     `.native-print-sheet table{width:100%!important;border-collapse:collapse!important;table-layout:fixed!important}` +
     `.native-print-sheet td{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}` +
     `}`;

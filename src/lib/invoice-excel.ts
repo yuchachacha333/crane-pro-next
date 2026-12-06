@@ -165,42 +165,119 @@ function marginNumber(tag: string, name: string) {
   return match ? Number(match[1]) : 0;
 }
 
+function columnNumber(letters: string) {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+
+function columnPx(width: number) {
+  return Math.trunc(((256 * width + Math.trunc(128 / 7)) / 256) * 7);
+}
+
+/** 100%のときの中身の大きさ（mm）。プリンタではなく、用紙の寸法だけで決める */
+function contentSizeMm(xml: string) {
+  const landscape = /orientation="landscape"/.test(xml);
+  const pageW = landscape ? 297 : 210;
+  const pageH = landscape ? 210 : 297;
+  const dim = xml.match(/<dimension\b[^>]*\bref="([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?"/);
+  const endRow = dim ? Number(dim[4] || dim[2]) : 0;
+  const endCol = dim ? columnNumber(dim[3] || dim[1]) : 0;
+  const defaultH = Number(xml.match(/defaultRowHeight="([^"]+)"/)?.[1] || 15);
+  const rowH = new Map<number, number>();
+  for (const tag of xml.match(/<row\b[^>]*>/g) || []) {
+    const row = Number(tag.match(/\br="(\d+)"/)?.[1] || 0);
+    if (!row) continue;
+    const ht = tag.match(/\bht="([^"]+)"/);
+    rowH.set(row, ht ? Number(ht[1]) : defaultH);
+  }
+  const lastRow = endRow || Math.max(0, ...rowH.keys());
+  let points = 0;
+  for (let row = 1; row <= lastRow; row += 1) points += rowH.get(row) ?? defaultH;
+  const widths = new Map<number, number>();
+  for (const tag of xml.match(/<col\b[^>]*\/?>/g) || []) {
+    const min = Number(tag.match(/\bmin="(\d+)"/)?.[1] || 0);
+    const max = Number(tag.match(/\bmax="(\d+)"/)?.[1] || min);
+    const width = Number(tag.match(/\bwidth="([^"]+)"/)?.[1] || 8);
+    for (let col = min; col <= max && (!endCol || col <= endCol); col += 1) widths.set(col, width);
+  }
+  const lastCol = endCol || Math.max(0, ...widths.keys());
+  let px = 0;
+  for (let col = 1; col <= lastCol; col += 1) px += columnPx(widths.get(col) ?? 8);
+  return { pageW, pageH, heightMm: points * (25.4 / 72), widthMm: px * (25.4 / 96) };
+}
+
+function disableFitToPage(xml: string) {
+  if (/<pageSetUpPr\b/.test(xml)) {
+    return xml.replace(/<pageSetUpPr\b[^>]*\/?>/, (tag) =>
+      /fitToPage=/.test(tag) ? tag.replace(/fitToPage="[^"]*"/, 'fitToPage="0"') : tag.replace(/<pageSetUpPr\b/, '<pageSetUpPr fitToPage="0"')
+    );
+  }
+  if (/<sheetPr\b[^>]*\/>/.test(xml)) {
+    return xml.replace(/<sheetPr\b([^>]*)\/>/, '<sheetPr$1><pageSetUpPr fitToPage="0"/></sheetPr>');
+  }
+  if (/<sheetPr\b/.test(xml)) {
+    return xml.replace(/<sheetPr\b[^>]*>/, (tag) => `${tag}<pageSetUpPr fitToPage="0"/>`);
+  }
+  return xml.replace(/<dimension\b/, '<sheetPr><pageSetUpPr fitToPage="0"/></sheetPr><dimension');
+}
+
 /**
- * パソコンに保存されたプリンタの余白を使わず、用紙1枚に収める。
- * 下余白が狭いと、プリンタによっては合計の行が用紙の外に切れる。
+ * プリンタの「ページに合わせる」を使わない。
+ * 合わせる設定だと、パソコンの印刷領域で横が縮み、確認印や社印が枠から外れる。
+ * ひな形の縮尺のまま、上下の余白だけを用紙に収まる範囲へ揃える。
  */
 function fitSheetXml(xml: string) {
-  if (!/fitToPage="1"/.test(xml)) {
-    if (/<pageSetUpPr\b/.test(xml)) {
-      xml = xml.replace(/<pageSetUpPr\b[^>]*\/?>/, (tag) =>
-        /fitToPage=/.test(tag) ? tag.replace(/fitToPage="[^"]*"/, 'fitToPage="1"') : tag.replace(/<pageSetUpPr\b/, '<pageSetUpPr fitToPage="1"')
-      );
-    } else if (/<sheetPr\b[^>]*\/>/.test(xml)) {
-      xml = xml.replace(/<sheetPr\b([^>]*)\/>/, '<sheetPr$1><pageSetUpPr fitToPage="1"/></sheetPr>');
-    } else if (/<sheetPr\b/.test(xml)) {
-      xml = xml.replace(/<sheetPr\b[^>]*>/, (tag) => `${tag}<pageSetUpPr fitToPage="1"/>`);
-    } else {
-      xml = xml.replace(/<dimension\b/, '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension');
-    }
+  xml = disableFitToPage(xml);
+  const designed = Number(xml.match(/<pageSetup\b[^>]*\bscale="([^"]*)"/)?.[1] || 100);
+  const size = contentSizeMm(xml);
+  const marginsTag = xml.match(/<pageMargins\b[^>]*\/>/)?.[0] || '';
+  const mmOf = (name: string, fallback: number) => {
+    const value = marginsTag ? marginNumber(marginsTag, name) : 0;
+    return value ? value * 25.4 : fallback;
+  };
+  // 12mmより狭いと、余白の広いプリンタがページ全体を縮小して印がずれる
+  const floor = 12;
+  let top = Math.max(mmOf('top', 19), floor);
+  let bottom = Math.max(mmOf('bottom', 15), floor);
+  let left = Math.max(mmOf('left', 10), floor);
+  let right = Math.max(mmOf('right', 10), floor);
+  let scale = designed;
+  const overflowOf = (vertical: number) => top + bottom + vertical + 0.6 - size.pageH;
+  let overflow = overflowOf((size.heightMm * scale) / 100);
+  if (overflow > 0) {
+    const fromTop = Math.min(Math.max(0, top - floor), overflow);
+    top -= fromTop;
+    overflow -= fromTop;
+    const fromBottom = Math.min(Math.max(0, bottom - floor), overflow);
+    bottom -= fromBottom;
+    overflow -= fromBottom;
   }
+  if (overflow > 0 && size.heightMm > 0) {
+    scale = Math.min(scale, ((size.pageH - top - bottom - 0.6) / size.heightMm) * 100);
+  }
+  const widthOverflow = left + right + (size.widthMm * scale) / 100 + 0.6 - size.pageW;
+  if (widthOverflow > 0 && size.widthMm > 0) {
+    scale = Math.min(scale, ((size.pageW - left - right - 0.6) / size.widthMm) * 100);
+  }
+  scale = Math.max(30, Math.round(scale * 10) / 10);
+  const scaleText = Number.isInteger(scale) ? String(scale) : String(scale);
   const rewriteSetup = (attrs: string) => {
     const paper = attrs.match(/paperSize="[^"]*"/)?.[0] ?? 'paperSize="9"';
     const orient = attrs.match(/orientation="[^"]*"/)?.[0] ?? 'orientation="portrait"';
-    const scale = attrs.match(/scale="[^"]*"/)?.[0] ?? 'scale="100"';
-    return `<pageSetup ${paper} ${scale} ${orient} fitToWidth="1" fitToHeight="1"/>`;
+    return `<pageSetup ${paper} scale="${scaleText}" ${orient}/>`;
   };
   xml = xml.replace(/<pageSetup\b([^>]*)\/>/, (_all, attrs: string) => rewriteSetup(attrs));
   xml = xml.replace(/<pageSetup\b([^>]*)>[\s\S]*?<\/pageSetup>/, (_all, attrs: string) => rewriteSetup(attrs));
+  const inches = (mm: number) => Math.round((mm / 25.4) * 1000) / 1000;
   xml = xml.replace(/<pageMargins\b[^>]*\/>/, (tag) => {
-    // 0.6インチ（約15mm）。これより狭い下余白は、余白設定の広いプリンタで切れる
-    const bottom = Math.max(marginNumber(tag, 'bottom'), 0.6);
-    const value = (name: string) => `${name}="${name === 'bottom' ? bottom : marginNumber(tag, name)}"`;
-    return `<pageMargins ${value('left')} ${value('right')} ${value('top')} ${value('bottom')} ${value('header')} ${value('footer')}/>`;
+    const keep = (name: string) => marginNumber(tag, name);
+    return `<pageMargins left="${inches(left)}" right="${inches(right)}" top="${inches(top)}" bottom="${inches(bottom)}" header="${keep('header')}" footer="${keep('footer')}"/>`;
   });
   return xml;
 }
 
-/** ひな形に埋め込まれたプリンタ設定を外し、どのパソコンでも同じ余白で1枚に収める */
+/** ひな形に埋め込まれたプリンタ設定を外し、どのパソコンでも同じ縮尺で1枚に収める */
 async function fitWorkbookToPrinter(buffer: Buffer) {
   const zip = await JSZip.loadAsync(buffer);
   const sheets = Object.keys(zip.files).filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name));
