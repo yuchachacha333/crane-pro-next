@@ -136,10 +136,17 @@ function bookCss(cell: SheetCell, scale: number) {
   };
 }
 
+function edgeKind(style: string) {
+  return style.split('|')[0] || '';
+}
+
 function edgeWidth(style: string) {
-  if (!style || style === 'none') return '0';
-  const width = style === 'medium' || style === 'thick' ? '1.5pt' : '0.6pt';
-  return `${width} solid #000`;
+  const kind = edgeKind(style);
+  if (!kind || kind === 'none') return '0';
+  const color = style.split('|')[1] || '#000';
+  const width = kind === 'medium' || kind === 'thick' ? '1.5pt' : '0.6pt';
+  const line = kind === 'dashed' || kind === 'dotted' || kind === 'dashDot' ? 'dashed' : 'solid';
+  return `${width} ${line} ${color}`;
 }
 
 function formEdges(cell: SheetCell | null | undefined): SheetEdges {
@@ -150,10 +157,11 @@ function formEdges(cell: SheetCell | null | undefined): SheetEdges {
 
 function strongerEdge(a: string, b: string) {
   const rank = (style: string) => {
-    if (!style || style === 'none') return 0;
-    if (style === 'thick') return 3;
-    if (style === 'medium') return 2;
-    return style ? 1 : 0;
+    const kind = edgeKind(style);
+    if (!kind || kind === 'none') return 0;
+    if (kind === 'thick') return 3;
+    if (kind === 'medium') return 2;
+    return kind ? 1 : 0;
   };
   return rank(a) >= rank(b) ? a || '' : b || '';
 }

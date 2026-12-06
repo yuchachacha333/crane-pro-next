@@ -229,21 +229,25 @@ function fontsOf(styles: string, themeIndex: Record<string, string>) {
   });
 }
 
-function bordersOf(styles: string) {
+function bordersOf(styles: string, themeIndex: Record<string, string>) {
   const block = (styles.match(/<borders[\s\S]*?<\/borders>/) || [''])[0];
   return block.split(/<border\b[^>]*>/).slice(1).map((part) => {
     const side = (name: string) => {
-      const tag = part.match(new RegExp('<' + name + '\\b[^>]*>'));
-      if (!tag) return '';
-      const style = tag[0].match(/style="([^"]+)"/);
-      return style ? style[1] : '';
+      const chunk = part.match(new RegExp('<' + name + '\\b[\\s\\S]*?</' + name + '>|<' + name + '\\b[^>]*/>'));
+      if (!chunk) return '';
+      const style = chunk[0].match(/style="([^"]+)"/);
+      if (!style || style[1] === 'none') return '';
+      const colorTag = chunk[0].match(/<color\b[^>]*\/?>/);
+      const color = colorTag ? colorOf(colorTag[0], themeIndex) : '';
+      // 色を一緒に残す。赤枠を黒で描くと、Excelのないパソコンで枠の色が消える
+      return color ? `${style[1]}|${color}` : style[1];
     };
     return { left: side('left'), right: side('right'), top: side('top'), bottom: side('bottom'), diag: !!side('diagonal') };
   });
 }
 
 function xfsOf(styles: string, themeIndex: Record<string, string>) {
-  const borders = bordersOf(styles);
+  const borders = bordersOf(styles, themeIndex);
   const fills = fillsOf(styles, themeIndex);
   const block = (styles.match(/<cellXfs[\s\S]*?<\/cellXfs>/) || [''])[0];
   return block.split(/<xf\b/).slice(1).map((part) => {
@@ -664,19 +668,19 @@ export async function layoutsFromXlsx(
     );
     const pageW = layout.orientation === 'landscape' ? 297 : 210;
     const pageH = layout.orientation === 'landscape' ? 210 : 297;
+    const designed = layout.scale || 100;
     const points = layout.rows.reduce((sum, row) => sum + (Number(row.height) || layout.defaultRowHeight || 18), 0);
     const widthAt100 = naturalPx * (25.4 / 96);
     const heightAt100 = points * (25.4 / 72);
     const widthBudget = Math.max(20, pageW - layout.margin.left - layout.margin.right);
     // 罫線の端数が用紙の外に出ないよう、高さは少しだけ余らせる
     const heightBudget = Math.max(20, pageH - layout.margin.top - layout.margin.bottom - 0.4);
-    const fitted = Math.min(
-      layout.scale || 100,
-      widthAt100 > 0 ? (widthBudget / widthAt100) * 100 : 100,
-      heightAt100 > 0 ? (heightBudget / heightAt100) * 100 : 100
-    );
-    layout.scale = Math.max(30, Math.floor(fitted * 10) / 10);
-    const contentMm = (naturalPx * layout.scale) / 100 * (25.4 / 96);
+    const heightScale = heightAt100 > 0 ? (heightBudget / heightAt100) * 100 : designed;
+    const widthScale = widthAt100 > 0 ? (widthBudget / widthAt100) * 100 : designed;
+    // 高さだけ縮める。横幅はExcelの縮尺のままにしないと、左右の余白が広がりすぎる
+    const horizontal = Math.min(designed, widthScale);
+    layout.scale = Math.max(30, Math.floor(Math.min(designed, heightScale) * 10) / 10);
+    const contentMm = (naturalPx * horizontal) / 100 * (25.4 / 96);
     const side = Math.max(0, Math.round(((pageW - contentMm) / 2) * 10) / 10);
     layout.margin = { ...layout.margin, left: side, right: side };
     layout.fixedImages = true;
