@@ -39,10 +39,6 @@ export type SheetDrawing = {
   w: number;
   y: number; // 表の上端からの pt
   h: number;
-  /** 文字の縦位置。Excelの anchor（t=枠の上、ctr=中央、b=下） */
-  anchor?: 't' | 'ctr' | 'b';
-  /** 文字の横位置 */
-  align?: 'left' | 'center' | 'right';
   // 行に対する位置（行番号・行内オフセット EMU）。画面上の実際の行の位置に合わせるために使う
   r1: number;
   ro1: number;
@@ -493,25 +489,16 @@ async function drawingsOf(zip: JSZip, layout: SheetLayout, fileName: string, sch
   };
 
   const out: SheetDrawing[] = [];
-  // 経理使用欄のように、終点を持たず幅と高さだけを持つ図形もある
-  const blocks = xml.split(/<xdr:(?:twoCellAnchor|oneCellAnchor)\b[^>]*>/).slice(1);
+  const blocks = xml.split(/<xdr:twoCellAnchor\b[^>]*>/).slice(1);
   for (const block of blocks) {
     const from = anchorOf(block, 'from');
-    if (!from) continue;
-    let to = anchorOf(block, 'to');
-    if (!to) {
-      const cx = Number(block.match(/<xdr:ext\b[^>]*\bcx="(-?\d+)"/)?.[1] || 0);
-      const cy = Number(block.match(/<xdr:ext\b[^>]*\bcy="(-?\d+)"/)?.[1] || 0);
-      if (!cx && !cy) continue;
-      to = { col: from.col, colOff: from.colOff + cx, row: from.row, rowOff: from.rowOff + cy };
-    }
-    const y = yAt(from) / 12700;
-    const h = Math.max(0, yAt(to) - yAt(from)) / 12700;
+    const to = anchorOf(block, 'to');
+    if (!from || !to) continue;
     const geometry = {
       x: xAt(from) / totalWidth,
       w: Math.max(0, xAt(to) - xAt(from)) / totalWidth,
-      y,
-      h,
+      y: yAt(from) / 12700,
+      h: Math.max(0, yAt(to) - yAt(from)) / 12700,
       r1: from.row,
       ro1: from.rowOff,
       r2: to.row,
@@ -546,21 +533,11 @@ async function drawingsOf(zip: JSZip, layout: SheetLayout, fileName: string, sch
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       const size = Number(body.match(/\bsz="(\d+)"/)?.[1] || 1000) / 100;
       if (!lines.length && !paint.stroke && !paint.fill) continue;
-      const anchor = (body.match(/<a:bodyPr\b[^>]*\banchor="(t|ctr|b)"/)?.[1] || 't') as 't' | 'ctr' | 'b';
-      const alignRaw = body.match(/\balgn="(l|ctr|r)"/)?.[1];
-      const align = alignRaw === 'ctr' ? 'center' : alignRaw === 'r' ? 'right' : 'left';
-      // 高さが無い「印」は、アンカーの点より上に文字全体を乗せる。0だと上端だけが用紙の下に残る
-      if (lines.length && geometry.h < size) {
-        geometry.y = Math.max(0, geometry.y + geometry.h - size);
-        geometry.h = size;
-      }
       out.push({
         kind: lines.length ? 'text' : 'box',
         src: '',
         lines,
         size,
-        anchor,
-        align,
         ...paint,
         ...geometry,
       });
@@ -648,17 +625,11 @@ export async function layoutsFromXlsx(
     .filter((item): item is { name: string; match: RegExpMatchArray } => Boolean(item.match))
     .sort((a, b) => Number(a.match[1]) - Number(b.match[1]));
   let drawings: SheetDrawing[] = [];
-  let templateScale = 0;
-  let templateMargins = '';
   try {
     const template = await JSZip.loadAsync(await readFile(path.join(process.cwd(), 'templates', templateFile)));
     const templateColors = await loadTheme(template);
-    const templateSheet = await zipText(template, /sheet1\.xml$/i);
-    const templateSetup = (templateSheet.match(/<pageSetup\b[^>]*\/?>/) || [''])[0];
-    templateScale = Number(attr(templateSetup, 'scale')) || 0;
-    templateMargins = (templateSheet.match(/<pageMargins\b[^>]*\/?>/) || [''])[0];
     const probe = layoutOf(
-      templateSheet,
+      await zipText(template, /sheet1\.xml$/i),
       await zipText(template, /styles\.xml$/i),
       await zipText(template, /sharedStrings\.xml$/i),
       templateColors.index
@@ -674,17 +645,6 @@ export async function layoutsFromXlsx(
     const sheet = await zip.file(item.name)!.async('string');
     const layout = layoutOf(sheet, styles, strings, colors.index);
     layout.drawings = drawings.map((drawing) => ({ ...drawing }));
-    // 印刷用に縮尺や余白を変えても、画面はひな形の横幅と上位置のままにする
-    if (templateScale) layout.scale = templateScale;
-    if (templateMargins) {
-      layout.margin = {
-        ...layout.margin,
-        top: mm(templateMargins, 'top', layout.margin.top),
-        bottom: Math.max(mm(templateMargins, 'bottom', layout.margin.bottom), 15.2),
-      };
-    } else {
-      layout.margin = { ...layout.margin, bottom: Math.max(layout.margin.bottom, 15.2) };
-    }
     for (const address of format.money) {
       const { col, row } = place(address);
       const cell = layout.rows[row]?.cells[col];
