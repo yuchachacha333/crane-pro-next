@@ -158,8 +158,12 @@ export default function TemplateInvoice({
         {message && <p className="mb-2 text-center text-sm font-bold text-teal-900">{message}</p>}
         {error && <p className="mb-2 text-center text-sm font-bold text-rose-700">{error}</p>}
         {!excelPdf && (
-          <p className="mb-2 text-center text-xs font-bold text-slate-600">
-            このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、請求画面の「Excel受付を入れる」を一度だけ行ってください。
+          <p className="mb-3 rounded-xl border-2 border-slate-800 bg-white px-4 py-3 text-center text-sm font-bold leading-relaxed text-slate-900">
+            このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、
+            <a href="/api/invoices/helper" className="mx-1 font-black underline">
+              Excel受付を入れる
+            </a>
+            を一度だけ行ってください。
           </p>
         )}
         {excelPdf ? (

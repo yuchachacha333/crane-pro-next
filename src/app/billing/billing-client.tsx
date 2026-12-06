@@ -888,6 +888,13 @@ export default function BillingClient() {
             <p className="text-sm text-slate-500 mt-1">
               取引先の請求締日で期間を切り、キャンセルを除いた配車を得意先ごとに集めます。
             </p>
+            <p className="mt-3 max-w-3xl rounded-xl border-2 border-slate-800 bg-white px-4 py-3 text-sm font-bold leading-relaxed text-slate-900">
+              このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、
+              <a href="/api/invoices/helper" className="mx-1 font-black underline">
+                Excel受付を入れる
+              </a>
+              を一度だけ行ってください。
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -940,7 +947,12 @@ export default function BillingClient() {
               {isSumitomoCustomer(selected.code) ? (
                 <p className="text-xs font-bold text-slate-600">先頭の「この工事の請求書」から、工事コードごとに印刷します。</p>
               ) : isPerSiteTemplate(selected.name, selected.code) ? (
-                <p className="text-xs font-bold text-slate-600">現場ごとの「この現場の請求書」から印刷します。</p>
+                <>
+                  <p className="text-xs font-bold text-slate-600">現場ごとの「この現場の請求書」から印刷します。</p>
+                  <a href="/api/invoices/helper" className="text-xs font-black text-slate-900 underline">
+                    Excel受付を入れる（このパソコンで一度だけ）
+                  </a>
+                </>
               ) : invoiceTemplateFor(selected.name, selected.code) ? (
                 <>
                   <button
