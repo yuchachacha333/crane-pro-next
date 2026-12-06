@@ -24,6 +24,54 @@ body {
   font-size: 1rem;
 }
 
+/* PCの広い純白は輝度が高く、長時間だと目が疲れる。
+   画面だけ、下地とカードを暖色の薄墨にして白い面の発光を落とす。
+   スマホは現場で見るので明るいまま。印刷の用紙も白のまま。 */
+@media screen and (min-width: 768px) {
+  :root {
+    --background: #cfcabf;
+    --paper: #e6e1d6;
+    --paper-sunk: #dbd6cb;
+  }
+
+  body {
+    background: var(--background);
+  }
+
+  .bg-slate-100,
+  .hover\:bg-slate-100:hover,
+  .disabled\:bg-slate-100:disabled {
+    background-color: var(--background);
+  }
+
+  .bg-white,
+  .hover\:bg-white:hover,
+  .focus\:bg-white:focus {
+    background-color: var(--paper);
+  }
+
+  .bg-white\/60 {
+    background-color: rgb(230 225 214 / 0.6);
+  }
+
+  .bg-slate-50,
+  .hover\:bg-slate-50:hover,
+  .group-hover\:bg-slate-50:is(:where(.group):hover *) {
+    background-color: var(--paper-sunk);
+  }
+
+  /* 下地を沈めた分、補助の灰色文字が薄くならないよう一段濃くする */
+  .text-slate-500 {
+    color: #3e4c5c;
+  }
+
+  input:not([class*='bg-']):not([type='checkbox']):not([type='radio']),
+  select:not([class*='bg-']),
+  textarea:not([class*='bg-']) {
+    background-color: var(--paper);
+  }
+}
+
 /* smartphone: inputs under 16px make the page zoom on focus; keep inputs at 16px+ and leave pinch zoom enabled */
 @media (pointer: coarse) {
   input:not([type='checkbox']):not([type='radio']),
