@@ -94,6 +94,8 @@ function totalsOf(rows: Row[]) {
 }
 
 const withTax = (amount: number) => Math.round(amount * 1.1);
+const rowGross = (row: Row) => withTax((row.purchase_amount ?? 0) + extraSum(row.extras));
+const groupGross = (rows: Row[]) => rows.reduce((total, row) => total + rowGross(row), 0);
 
 function isMissingTable(message: string) {
   return /supplier_invoice_checks|schema cache|does not exist|relation/i.test(message);
@@ -107,7 +109,6 @@ export default function PayablesClient() {
   const [month, setMonth] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
   const [checks, setChecks] = useState<Record<string, Check>>({});
-  const [invoiceDraft, setInvoiceDraft] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -224,7 +225,6 @@ export default function PayablesClient() {
         .eq('month_start', start);
       if (cancelled) return;
       const nextChecks: Record<string, Check> = {};
-      const drafts: Record<string, string> = {};
       if (checkRes.error) {
         setTableReady(false);
         setError(isMissingTable(checkRes.error.message) ? TABLE_HINT : checkRes.error.message);
@@ -242,21 +242,11 @@ export default function PayablesClient() {
             invoice_total: invoiceTotal,
             confirmed: Boolean(item.confirmed),
           };
-          drafts[key] = invoiceTotal == null ? '' : String(invoiceTotal);
-        }
-        // 以前の画面は請求書の総額に税抜合計を入れていた。税抜合計と一致する値は税込合計に直して見せる。
-        for (const [key, raw] of Object.entries(drafts)) {
-          const amount = asAmount(raw);
-          const totals = totalsOf(nextRows.filter((row) => row.supplierKey === key));
-          if (amount != null && totals.missing === 0 && totals.sum > 0 && amount === Math.round(totals.sum)) {
-            drafts[key] = String(withTax(totals.sum));
-          }
         }
       }
       checksRef.current = nextChecks;
       setRows(nextRows);
       setChecks(nextChecks);
-      setInvoiceDraft(drafts);
       setLoading(false);
     })();
     return () => {
@@ -308,7 +298,7 @@ export default function PayablesClient() {
     return {
       suppliers: groups.length,
       sum: net,
-      gross: groups.reduce((total, group) => total + withTax(group.sum), 0),
+      gross: groups.reduce((total, group) => total + groupGross(group.rows), 0),
       confirmed,
     };
   }, [groups, checks]);
@@ -368,25 +358,8 @@ export default function PayablesClient() {
     return enqueue(group.key, () => writeCheck(group, invoiceTotal, confirmed));
   }
 
-  async function saveInvoice(group: Group, raw: string) {
-    const invoiceTotal = asAmount(raw);
-    const stored = checksRef.current[group.key];
-    if (!stored && invoiceTotal == null) return;
-    if (stored && stored.invoice_total === invoiceTotal) return;
-    await enqueue(group.key, () => writeCheck(group, invoiceTotal));
-  }
-
-  // 請求書の総額が未入力で、配車の仕入金額がすべて入っている仕入先は、その合計を入れた状態で見せる
-  function draftOf(group: Group) {
-    const typed = invoiceDraft[group.key];
-    if (typed !== undefined) return typed;
-    if (checks[group.key]) return '';
-    return group.missing === 0 && group.sum > 0 ? String(withTax(group.sum)) : '';
-  }
-
   async function saveConfirmed(group: Group, confirmed: boolean) {
-    const invoiceTotal = asAmount(draftOf(group));
-    await saveCheck(group, invoiceTotal, confirmed);
+    await saveCheck(group, groupGross(group.rows), confirmed);
   }
 
   function editExtras(rowId: string, lines: Extra[]) {
@@ -456,7 +429,7 @@ export default function PayablesClient() {
           <div>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">庸車支払の照合</h1>
             <p className="mt-1 max-w-3xl text-sm text-slate-600">
-              庸車先ごとに、届いた請求書の税込総額と配車の仕入金額を照合します。
+              一覧の税込は、明細の税込を足した金額です。金額の入力は明細で行います。
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -482,7 +455,7 @@ export default function PayablesClient() {
             庸車先 <span className="text-lg font-black text-black">{summary.suppliers}社</span>
           </span>
           <span>
-            入力合計（税込） <span className="text-lg font-black text-black">{money(summary.gross)}</span>
+            明細合計（税込） <span className="text-lg font-black text-black">{money(summary.gross)}</span>
           </span>
           <span>
             確認済み{' '}
@@ -500,15 +473,14 @@ export default function PayablesClient() {
 
         <div className="space-y-2">
           {groups.map((group) => {
-            const draft = draftOf(group);
-            const invoiceTotal = asAmount(draft);
+            const invoiceTotal = groupGross(group.rows);
             const confirmed = Boolean(checks[group.key]?.confirmed);
             const isOpen = open === group.key;
-            const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : invoiceTotal == null ? '総額未入力' : '未確認';
-            const statusClass = confirmed ? 'bg-teal-100 text-teal-900' : 'bg-amber-100 text-amber-950';
-            const rail = confirmed ? 'bg-teal-500' : group.missing > 0 ? 'bg-amber-400' : 'bg-slate-300';
+            const status = confirmed ? '確認済み' : group.missing > 0 ? `未入力 ${group.missing}件` : '未確認';
+            const statusClass = confirmed ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-950';
+            const rail = confirmed ? 'bg-emerald-500' : group.missing > 0 ? 'bg-amber-400' : 'bg-slate-300';
             return (
-              <section key={group.key} className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <section key={group.key} className={`overflow-hidden rounded-2xl border shadow-sm ${confirmed ? 'border-emerald-400 bg-emerald-50' : 'border-slate-200 bg-white'}`}>
                 <div className="flex">
                   <div className={`w-1.5 shrink-0 ${rail}`} />
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
@@ -522,22 +494,11 @@ export default function PayablesClient() {
                         {group.code ? `　コード ${group.code}` : ''}
                       </p>
                     </div>
-                    <label className="flex items-center gap-2 text-xs font-bold text-slate-600">
-                      請求書（税込）
-                      <input
-                        aria-label="請求書の総額（税込）"
-                        inputMode="numeric"
-                        value={draft}
-                        onChange={(event) => setInvoiceDraft((current) => ({ ...current, [group.key]: event.target.value }))}
-                        onBlur={(event) => void saveInvoice(group, event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') event.currentTarget.blur();
-                        }}
-                        placeholder="480000"
-                        className="h-10 w-36 rounded-xl border border-slate-300 px-3 text-right text-base font-black text-black"
-                      />
-                    </label>
-                    <label className="flex h-10 items-center gap-2 rounded-xl border border-teal-700 px-3 text-sm font-black text-teal-900">
+                    <div className="text-right">
+                      <div className="text-[11px] font-bold text-slate-500">請求書（税込）</div>
+                      <div className="text-lg font-black tabular-nums text-slate-950">{money(invoiceTotal)}</div>
+                    </div>
+                    <label className={`flex h-10 items-center gap-2 rounded-xl border px-3 text-sm font-black ${confirmed ? 'border-emerald-600 bg-emerald-100 text-emerald-950' : 'border-teal-700 text-teal-900'}`}>
                       <input
                         type="checkbox"
                         checked={confirmed}
@@ -560,7 +521,7 @@ export default function PayablesClient() {
                   </div>
                 </div>
                 {isOpen && (
-                  <div className="border-t border-slate-200 bg-slate-50">
+                  <div className={`border-t ${confirmed ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
                     <ul className="divide-y divide-slate-200">
                       {group.rows.map((row) => {
                         const back = `/payables?month=${month}`;

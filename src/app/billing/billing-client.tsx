@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pencil } from 'lucide-react';
+import { Download, Pencil } from 'lucide-react';
 import AppSidebar from '@/components/app-sidebar';
 import InvoicePreview from '@/components/invoice-preview';
 import TemplateInvoice from '@/components/template-invoice';
@@ -11,6 +11,7 @@ import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } 
 import { isSumitomoCustomer, type InvoiceLine, type SumitomoLine } from '@/lib/invoice-sheet';
 import { invoiceConfirmLabel, invoiceLockMessage, invoiceOutputLabel, invoiceReady, type InvoiceOutputCounts } from '@/lib/invoice-lock';
 import { invoiceTemplateFor, isPerSiteTemplate } from '@/lib/invoice-templates';
+import { zipStored } from '@/lib/zip-files';
 import type { SheetLayout } from '@/lib/sheet-layout';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
@@ -64,6 +65,13 @@ function money(value: number): string {
 }
 
 const CONFIRM_HINT = '確認OKを保存するには、Supabaseで supabase/invoice_confirmations.sql を実行してください';
+
+function excelFail(text: string) {
+  if (/応答しない|準備が遅れ/.test(text)) {
+    return `${text} 続く場合は、画面の「Excel受付を入れる」を押して入れ直してください。`;
+  }
+  return text;
+}
 
 const MAIL_RULE = '▲'.repeat(23);
 
@@ -165,6 +173,7 @@ export default function BillingClient() {
   const [lockedIds, setLockedIds] = useState<Set<string>>(new Set());
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [bundleLead, setBundleLead] = useState('');
+  const [excelStale, setExcelStale] = useState(false);
   const issueTarget = useRef<{ code: string; jobKey: string; jobIds: string[] } | null>(null);
   const bundleRest = useRef<BundleStep[]>([]);
   const [bundleNext, setBundleNext] = useState<(() => void) | null>(null);
@@ -178,6 +187,19 @@ export default function BillingClient() {
     if (c) setClose(c);
     const code = params.get('code');
     if (code != null && params.has('code')) setDetail({ code, mode: params.get('mode') === 'site' ? 'site' : 'flat' });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('http://127.0.0.1:3100/ping', { signal: AbortSignal.timeout(1500) })
+      .then((response) => response.text())
+      .then((text) => {
+        if (!cancelled && text.trim() === 'ok') setExcelStale(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -531,14 +553,20 @@ export default function BillingClient() {
         method: 'POST',
         headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
         body: new Blob([bytes]),
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(100000),
       });
       if (!response.ok) {
         const text = (await response.text()).replace(/\s+/g, ' ').trim();
-        return { file: null as File | null, error: text || 'このパソコンでは Excel を起動できませんでした。' };
+        return { file: null as File | null, error: excelFail(text || 'このパソコンでは Excel を起動できませんでした。') };
       }
       return { file: new File([await response.blob()], name, { type: 'application/pdf' }), error: '' };
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        return {
+          file: null as File | null,
+          error: excelFail('Excelが応答しないため中断しました。開いている Excel を閉じて、もう一度押してください。'),
+        };
+      }
       return { file: null as File | null, error: '' };
     }
   }
@@ -878,7 +906,17 @@ export default function BillingClient() {
     const ready = invoiceReady(counts);
     return (
       <>
-        {ready ? (
+        {ready && isPerSiteTemplate(group.name, group.code) ? (
+          <button
+            type="button"
+            disabled={pdfMode !== null}
+            onClick={() => void downloadSitePdfs(group)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+          >
+            <Download className="h-4 w-4" />
+            {pdfMode === 'print' ? 'PDFを作成中' : 'PDF一括出力'}
+          </button>
+        ) : ready ? (
           <button
             type="button"
             disabled={pdfMode !== null}
@@ -917,6 +955,79 @@ export default function BillingClient() {
         ) : null}
       </>
     );
+  }
+
+  function siteOutputButtons(group: Group, site: SiteGroup) {
+    if (!isPerSiteTemplate(group.name, group.code) || !invoiceReady(countsOf(group))) return null;
+    const done = isIssued(group.code, siteJobKey(site));
+    return (
+      <>
+        <button
+          type="button"
+          disabled={pdfMode !== null}
+          onClick={() => {
+            clearBundle();
+            void printTemplate(group, site);
+          }}
+          className={`mr-2 h-8 rounded-lg px-3 text-xs font-extrabold disabled:opacity-60 ${done ? 'border-2 border-slate-900 bg-white text-slate-900' : 'bg-slate-900 text-white'}`}
+        >
+          {done ? '再出力' : '請求書'}
+        </button>
+        <button
+          type="button"
+          disabled={pdfMode !== null}
+          onClick={() => {
+            clearBundle();
+            void mailTemplate(group, site);
+          }}
+          className="mr-3 h-8 rounded-lg bg-teal-700 px-3 text-xs font-extrabold text-white disabled:opacity-60"
+        >
+          Gmail
+        </button>
+      </>
+    );
+  }
+
+  async function downloadSitePdfs(group: Group) {
+    if (!period || pdfLock.current || !invoiceReady(countsOf(group))) return;
+    pdfLock.current = true;
+    setPdfMode('print');
+    setError('');
+    setNotice('');
+    try {
+      const units = unitsOf(group);
+      const month = Number(period.end.slice(5, 7));
+      const files: { name: string; bytes: Uint8Array }[] = [];
+      for (const unit of units) {
+        const { xlsx } = await loadTemplateLayouts(group, unit.site?.name);
+        const name = invoicePdfName(unit.site?.name || unit.label, month);
+        const excel = await excelPdfOf(xlsx, name);
+        if (!excel.file) {
+          setError(excel.error || `${unit.label} のPDFを作れませんでした。Excel受付を入れてから、もう一度押してください。`);
+          return;
+        }
+        files.push({ name, bytes: new Uint8Array(await excel.file.arrayBuffer()) });
+      }
+      const zipName = `${group.name} ${month}月分請求書.zip`.replace(/[\\/:*?"<>|]/g, ' ');
+      const url = URL.createObjectURL(zipStored(files));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = zipName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      for (const unit of units) {
+        issueTarget.current = { code: group.code, jobKey: unit.jobKey, jobIds: unit.jobIds };
+        await markIssued('print');
+      }
+      setNotice(`${files.length}現場のPDFを保存しました。この配車はロックしました。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'PDFをまとめられませんでした');
+    } finally {
+      pdfLock.current = false;
+      setPdfMode(null);
+    }
   }
 
   function unitFor(group: Group, site?: SiteGroup) {
@@ -1233,6 +1344,15 @@ export default function BillingClient() {
               </a>
               を一度だけ行ってください。一度入れたあとは、別の請求書もボタンを押すだけで出ます。「Windows によって PC が保護されました」と出たら、「詳細情報」から実行します。
             </p>
+            {excelStale ? (
+              <p className="mt-2 max-w-3xl rounded-xl border-2 border-amber-500 bg-amber-50 px-4 py-3 text-sm font-bold leading-relaxed text-amber-950">
+                2回目以降の請求書が止まるときは、
+                <a href="/api/invoices/helper" className="mx-1 font-black underline">
+                  Excel受付を入れ直す
+                </a>
+                を一度押してください。入れ直すと、現場を続けて出せます。
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -1329,44 +1449,18 @@ export default function BillingClient() {
                           <tr className="border-t-2 border-slate-300 bg-slate-100">
                             <td colSpan={8} className="px-3 py-2 font-black">
                               {bySite(selected) ? confirmControl(selected, unitFor(selected, site)) : null}
-                              {invoiceReady(countsOf(selected)) && isIssued(selected.code, siteJobKey(site)) ? (
-                                isSumitomoCustomer(selected.code) ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      clearBundle();
-                                      openSumitomo(selected, site, index);
-                                    }}
-                                    className="mr-3 h-8 rounded-lg border-2 border-teal-700 bg-white px-3 text-xs font-extrabold text-teal-800"
-                                  >
-                                    再度出す
-                                  </button>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={pdfMode !== null}
-                                      onClick={() => {
-                                        clearBundle();
-                                        void printTemplate(selected, site);
-                                      }}
-                                      className="mr-2 h-8 rounded-lg border-2 border-slate-900 bg-white px-3 text-xs font-extrabold text-slate-900 disabled:opacity-60"
-                                    >
-                                      再度出す
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={pdfMode !== null}
-                                      onClick={() => {
-                                        clearBundle();
-                                        void mailTemplate(selected, site);
-                                      }}
-                                      className="mr-3 h-8 rounded-lg bg-teal-700 px-3 text-xs font-extrabold text-white disabled:opacity-60"
-                                    >
-                                      Gmail
-                                    </button>
-                                  </>
-                                )
+                              {siteOutputButtons(selected, site)}
+                              {isSumitomoCustomer(selected.code) && invoiceReady(countsOf(selected)) && isIssued(selected.code, siteJobKey(site)) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    clearBundle();
+                                    openSumitomo(selected, site, index);
+                                  }}
+                                  className="mr-3 h-8 rounded-lg border-2 border-teal-700 bg-white px-3 text-xs font-extrabold text-teal-800"
+                                >
+                                  再出力
+                                </button>
                               ) : null}
                               {siteHeading(site)}
                               {bySite(selected) ? <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span> : null}
@@ -1462,32 +1556,7 @@ export default function BillingClient() {
                           <span className={`shrink-0 text-xs font-black ${confirmed[issueKey(group.code, siteJobKey(site))] ? 'text-teal-800' : 'text-amber-800'}`}>
                             {confirmed[issueKey(group.code, siteJobKey(site))] ? '確認OK' : '未確認'}
                           </span>
-                          {invoiceReady(countsOf(group)) && done ? (
-                            <button
-                              type="button"
-                              disabled={pdfMode !== null}
-                              onClick={() => {
-                                clearBundle();
-                                void printTemplate(group, site);
-                              }}
-                              className="h-9 shrink-0 rounded-lg border-2 border-slate-900 bg-white px-3 text-sm font-extrabold text-slate-900 disabled:opacity-60"
-                            >
-                              再度出す
-                            </button>
-                          ) : null}
-                          {invoiceReady(countsOf(group)) ? (
-                            <button
-                              type="button"
-                              disabled={pdfMode !== null}
-                              onClick={() => {
-                                clearBundle();
-                                void mailTemplate(group, site);
-                              }}
-                              className="h-9 shrink-0 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
-                            >
-                              Gmail
-                            </button>
-                          ) : null}
+                          {siteOutputButtons(group, site)}
                         </li>
                       );
                     })}

@@ -436,37 +436,65 @@ try {
   exit 0
 }
 
-# Excel が固まっても受付ごと止まらないよう、変換は別の窓なしプロセスで行い、45秒で打ち切る。
+# 前回の変換で残った受付用 Excel がいなくなるまで待つ。残ったままだと、2回目の起動が固まる。
+function Wait-OurExcelGone {
+  $deadline = (Get-Date).AddSeconds(8)
+  while ((Get-Date) -lt $deadline) {
+    Stop-OurExcel
+    $left = @(Get-CimInstance Win32_Process -Filter "Name = 'EXCEL.EXE'" -ErrorAction SilentlyContinue | Where-Object {
+      $cmd = [string]$_.CommandLine
+      ($cmd -like '*/automation*') -or ($cmd -like '*-Embedding*')
+    })
+    if ($left.Count -eq 0) { return }
+    foreach ($item in $left) {
+      Stop-Process -Id $item.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+# Excel が固まっても受付ごと止まらないよう、変換は別の窓なしプロセスで行う。
+# 1回目のあとに Excel が残ると2回目が固まるので、失敗したら残った Excel を閉じてもう一度だけ試す。
 function Invoke-ExcelConvert([string]$xlsxPath, [string]$pdfPath) {
   $excelPath = Get-ExcelPath
   if (-not $excelPath) { throw 'このパソコンに Excel が見つかりません。' }
   $errPath = "$pdfPath.err"
-  $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = Get-PowerShellForExcel
-  $psi.Arguments = "-NoProfile -Sta -ExecutionPolicy Bypass -File `"$PSCommandPath`" -ExcelMode -BitnessReady"
-  $psi.UseShellExecute = $false
-  $psi.CreateNoWindow = $true
-  $psi.EnvironmentVariables['CRANE_XLSX'] = $xlsxPath
-  $psi.EnvironmentVariables['CRANE_PDF'] = $pdfPath
-  $psi.EnvironmentVariables['CRANE_ERR'] = $errPath
-  $child = [System.Diagnostics.Process]::Start($psi)
-  try {
-    if (-not $child.WaitForExit(45000)) {
-      try { $child.Kill() } catch {}
-      throw 'Excelが応答しないため中断しました。もう一度、請求書ボタンを押してください。'
-    }
-    if ($child.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pdfPath)) {
-      $detail = ''
-      if (Test-Path -LiteralPath $errPath) {
-        $detail = (Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)
+  $last = 'Excelが応答しないため中断しました。開いている Excel を閉じて、もう一度押してください。続く場合は Excel受付を入れ直してください。'
+  foreach ($try in 1, 2) {
+    if (Test-Path -LiteralPath $pdfPath) { Remove-Item -LiteralPath $pdfPath -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $errPath) { Remove-Item -LiteralPath $errPath -Force -ErrorAction SilentlyContinue }
+    Wait-OurExcelGone
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Get-PowerShellForExcel
+    $psi.Arguments = "-NoProfile -Sta -ExecutionPolicy Bypass -File `"$PSCommandPath`" -ExcelMode -BitnessReady"
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['CRANE_XLSX'] = $xlsxPath
+    $psi.EnvironmentVariables['CRANE_PDF'] = $pdfPath
+    $psi.EnvironmentVariables['CRANE_ERR'] = $errPath
+    $child = [System.Diagnostics.Process]::Start($psi)
+    $finished = $false
+    try {
+      $finished = $child.WaitForExit(40000)
+      if (-not $finished) {
+        try { $child.Kill() } catch {}
+        $last = 'Excelが応答しないため中断しました。開いている Excel を閉じて、もう一度押してください。続く場合は Excel受付を入れ直してください。'
+      } elseif ($child.ExitCode -eq 0 -and (Test-Path -LiteralPath $pdfPath)) {
+        return
+      } else {
+        $detail = ''
+        if (Test-Path -LiteralPath $errPath) {
+          $detail = (Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)
+        }
+        $detail = "$detail".Trim()
+        $last = $(if ($detail) { $detail } else { 'このパソコンの Excel で請求書を開けませんでした。' })
       }
-      $detail = "$detail".Trim()
-      if ($detail) { throw $detail }
-      throw 'このパソコンの Excel で請求書を開けませんでした。'
+    } finally {
+      Stop-OurExcel
+      Wait-OurExcelGone
     }
-  } finally {
-    Stop-OurExcel
   }
+  throw $last
 }
 
 function Read-HttpRequest($stream) {
@@ -537,7 +565,7 @@ while ($true) {
       continue
     }
     if ($request.Method -eq 'GET' -and $request.Path -eq '/ping') {
-      Write-Http $stream 200 'OK' ([System.Text.Encoding]::ASCII.GetBytes('ok')) 'text/plain'
+      Write-Http $stream 200 'OK' ([System.Text.Encoding]::ASCII.GetBytes('ok v2')) 'text/plain'
       continue
     }
     if ($request.Method -ne 'POST' -or $request.Path -ne '/convert') {
