@@ -1,4 +1,5 @@
 import { connection } from 'next/server';
+import { arrowDegrees, rotateScreen } from '@/lib/map-arrow';
 
 const STYLE = 'yahoojapan/ck7wr02yp09dr1jokvgfbsz7g';
 let cachedToken = '';
@@ -43,6 +44,7 @@ export async function GET(request: Request) {
   const width = Math.min(900, Math.max(240, Math.round(Number(url.searchParams.get('w')) || 390)));
   const height = Math.min(1400, Math.max(240, Math.round(Number(url.searchParams.get('h')) || 640)));
   const name = safeName(url.searchParams.get('file') || '地図');
+  const degrees = arrowDegrees(url.searchParams.get('ang'));
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return new Response(null, { status: 400 });
 
   const token = await mapToken();
@@ -88,16 +90,18 @@ export async function GET(request: Request) {
 
   const pinX = (width / 2) * scaleX;
   const pinY = (height / 2) * scaleY;
-  // 先端が現場の位置を指す、赤塗り・黒縁の下向き矢印
-  const arrow: [number, number][] = [
-    [0, 0],
-    [-10, -16],
-    [-4, -16],
-    [-4, -34],
-    [4, -34],
-    [4, -16],
-    [10, -16],
-  ];
+  // 先端が現場の位置を指す、赤塗り・黒縁の矢印。0度は下向き
+  const arrow: [number, number][] = (
+    [
+      [0, 0],
+      [-10, -16],
+      [-4, -16],
+      [-4, -34],
+      [4, -34],
+      [4, -16],
+      [10, -16],
+    ] as [number, number][]
+  ).map(([dx, dy]) => rotateScreen(dx, dy, degrees));
   const segments = arrow
     .slice(1)
     .map((point, i) => [(point[0] - arrow[i][0]) * scaleX, (point[1] - arrow[i][1]) * scaleX]);

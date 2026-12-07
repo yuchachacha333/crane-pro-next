@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
+import { arrowDegrees } from '@/lib/map-arrow';
 import { buildMapPdfFile, downloadMapWord, FRAME_H_MM, FRAME_W_MM, shareFile } from '@/lib/map-word';
 
 type Props = {
@@ -42,18 +43,27 @@ function fromWorld(x: number, y: number, zoom: number) {
   };
 }
 
+function arrowStorageKey(address: string) {
+  return `crane-map-arrow:${address}`;
+}
+
 function TileMap({
   view,
   size,
   pin,
+  arrow,
   onChange,
+  onArrow,
 }: {
   view: View;
   size: { width: number; height: number };
   pin: Point;
+  arrow: number;
   onChange: (next: View) => void;
+  onArrow: (degrees: number) => void;
 }) {
   const drag = useRef<{ x: number; y: number } | null>(null);
+  const turning = useRef(false);
   const touches = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef(0);
   const tileZoom = Math.min(MAX_TILE_ZOOM, Math.max(0, Math.floor(view.zoom)));
@@ -166,21 +176,57 @@ function TileMap({
           }}
         />
       ))}
-      <svg
-        aria-hidden="true"
-        className="pointer-events-none absolute"
-        style={{ left: pinLeft - 12, top: pinTop - 36, width: 24, height: 36 }}
-        viewBox="0 0 24 36"
+      <div
+        role="slider"
+        aria-label="矢印の角度"
+        aria-valuemin={0}
+        aria-valuemax={359}
+        aria-valuenow={arrow}
+        title="ドラッグで矢印の向きを変えます"
+        tabIndex={0}
+        className="absolute z-10 touch-none"
+        style={{
+          left: pinLeft - 22,
+          top: pinTop - 52,
+          width: 44,
+          height: 52,
+          transform: `rotate(${arrow}deg)`,
+          transformOrigin: '22px 52px',
+          cursor: 'grab',
+        }}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          turning.current = true;
+        }}
+        onPointerMove={(event) => {
+          if (!turning.current) return;
+          event.stopPropagation();
+          const box = event.currentTarget.offsetParent?.getBoundingClientRect();
+          if (!box) return;
+          const dx = event.clientX - (box.left + pinLeft);
+          const dy = event.clientY - (box.top + pinTop);
+          if (dx * dx + dy * dy < 36) return;
+          onArrow((-Math.atan2(dx, dy) * 180) / Math.PI);
+        }}
+        onPointerUp={(event) => {
+          event.stopPropagation();
+          turning.current = false;
+        }}
+        onPointerCancel={() => {
+          turning.current = false;
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft') onArrow(arrow - 15);
+          if (event.key === 'ArrowRight') onArrow(arrow + 15);
+        }}
       >
-        <polygon
-          points="12,35 2,19 8,19 8,2 16,2 16,19 22,19"
-          fill="#e11d48"
-          stroke="#000"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <div className="absolute right-3 top-3 flex flex-col gap-2">
+        <svg aria-hidden="true" className="pointer-events-none absolute" style={{ left: 10, top: 16, width: 24, height: 36 }} viewBox="0 0 24 36">
+          <polygon points="12,35 2,19 8,19 8,2 16,2 16,19 22,19" fill="#e11d48" stroke="#000" strokeWidth="2" strokeLinejoin="round" />
+        </svg>
+        <span className="pointer-events-none absolute left-1/2 top-0 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-black bg-white" />
+      </div>
+      <div className="absolute right-3 top-3 z-20 flex flex-col gap-2">
         {[
           { label: '+', delta: 0.5 },
           { label: '−', delta: -0.5 },
@@ -196,6 +242,33 @@ function TileMap({
             {item.label}
           </button>
         ))}
+        <button
+          type="button"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => onArrow(arrow - 15)}
+          className="h-10 w-10 rounded-lg border-2 border-slate-800 bg-white text-xl font-black text-black"
+          aria-label="矢印を左に回す"
+        >
+          ↺
+        </button>
+        <button
+          type="button"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => onArrow(0)}
+          className="h-10 w-10 rounded-lg border-2 border-slate-800 bg-white text-[10px] font-black leading-none text-black"
+          aria-label="矢印を下向きに戻す"
+        >
+          {arrow}°
+        </button>
+        <button
+          type="button"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => onArrow(arrow + 15)}
+          className="h-10 w-10 rounded-lg border-2 border-slate-800 bg-white text-xl font-black text-black"
+          aria-label="矢印を右に回す"
+        >
+          ↻
+        </button>
       </div>
     </div>
   );
@@ -249,19 +322,35 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
   const [phone, setPhone] = useState(false);
   const [layoutReady, setLayoutReady] = useState(false);
   const [view, setView] = useState<View | null>(null);
+  const [arrow, setArrow] = useState(0);
   const [shareReady, setShareReady] = useState<File | null>(null);
+
+  function turnArrow(next: number) {
+    const value = arrowDegrees(next);
+    setArrow(value);
+    try {
+      localStorage.setItem(arrowStorageKey(address), String(value));
+    } catch {
+      // 保存できなくても、今開いている地図の向きは変える
+    }
+  }
 
   const filePart = (value: string) => value.replace(/[\\/:*?"<>|\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
   const fileBase = [date || '日付なし', filePart(siteName) || '現場', filePart(address)].filter(Boolean).join('_');
   const pdfHref =
     point && mapSize.width > 0 && mapSize.height > 0
-      ? `/api/map-pdf?lat=${point.lat}&lng=${point.lng}&w=${Math.round(mapSize.width)}&h=${Math.round(mapSize.height)}&file=${encodeURIComponent(fileBase)}`
+      ? `/api/map-pdf?lat=${point.lat}&lng=${point.lng}&w=${Math.round(mapSize.width)}&h=${Math.round(mapSize.height)}&ang=${arrow}&file=${encodeURIComponent(fileBase)}`
       : '';
 
   useEffect(() => {
     let cancelled = false;
     setPoint(null);
     setView(null);
+    try {
+      setArrow(arrowDegrees(window.localStorage.getItem(arrowStorageKey(address))));
+    } catch {
+      setArrow(0);
+    }
 
     async function load() {
       if (savedPoint) {
@@ -352,6 +441,7 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
       h: String(logicalH),
       plat: String(point.lat),
       plng: String(point.lng),
+      ang: String(arrow),
     });
     const response = await fetch(`/api/map-image?${params}`);
     if (!response.ok) throw new Error('map');
@@ -386,7 +476,7 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutReady, phone, pdfHref, view, point, frame.width, fileBase]);
+  }, [layoutReady, phone, pdfHref, view, point, frame.width, fileBase, arrow]);
 
   async function shareMap() {
     if (saving) return;
@@ -469,7 +559,7 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
               {status === place
                 ? phone
                   ? `${fileBase}.pdf として開きます`
-                  : '地図を動かして拡大縮小すると、枠の中がそのままA4横へ入ります'
+                  : '枠の中がA4横です。矢印はドラッグするか、右のボタンで回せます'
                 : status}
             </p>
           </div>
@@ -499,7 +589,7 @@ export default function WhiteMapDialog({ address, date, siteName, siteId, savedP
           <p className="shrink-0 border-b border-slate-200 px-4 py-2 text-lg font-black text-black">{address}</p>
           <div ref={mapRef} className="relative min-h-0 flex-1 overflow-hidden bg-white">
             {layoutReady && view && point ? (
-              <TileMap view={view} size={mapSize} pin={point} onChange={setView} />
+              <TileMap view={view} size={mapSize} pin={point} arrow={arrow} onChange={setView} onArrow={turnArrow} />
             ) : null}
             {fixing ? (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
