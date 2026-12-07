@@ -173,7 +173,7 @@ export default function BillingClient() {
   const [lockedIds, setLockedIds] = useState<Set<string>>(new Set());
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [bundleLead, setBundleLead] = useState('');
-  const [excelStale, setExcelStale] = useState(false);
+  const [excelHelper, setExcelHelper] = useState<'unknown' | 'missing' | 'stale' | 'ready'>('unknown');
   const issueTarget = useRef<{ code: string; jobKey: string; jobIds: string[] } | null>(null);
   const bundleRest = useRef<BundleStep[]>([]);
   const [bundleNext, setBundleNext] = useState<(() => void) | null>(null);
@@ -192,11 +192,17 @@ export default function BillingClient() {
   useEffect(() => {
     let cancelled = false;
     fetch('http://127.0.0.1:3100/ping', { signal: AbortSignal.timeout(1500) })
-      .then((response) => response.text())
+      .then((response) => (response.ok ? response.text() : Promise.reject(new Error('ping'))))
       .then((text) => {
-        if (!cancelled && text.trim() === 'ok') setExcelStale(true);
+        if (cancelled) return;
+        const body = text.trim();
+        if (body === 'ok v2') setExcelHelper('ready');
+        else if (body === 'ok' || body.startsWith('ok ')) setExcelHelper('stale');
+        else setExcelHelper('missing');
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setExcelHelper('missing');
+      });
     return () => {
       cancelled = true;
     };
@@ -1337,15 +1343,17 @@ export default function BillingClient() {
             <p className="text-sm text-slate-500 mt-1">
               取引先の請求締日で期間を切り、キャンセルを除いた配車を得意先ごとに集めます。
             </p>
-            <p className="mt-3 max-w-3xl rounded-xl border-2 border-slate-800 bg-white px-4 py-3 text-sm font-bold leading-relaxed text-slate-900">
-              このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、
-              <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
-                Excel受付を入れる
-              </a>
-              を一度だけ行ってください。一度入れたあとは、別の請求書もボタンを押すだけで出ます。「Windows によって PC が保護されました」と出たら、「詳細情報」から実行します。
-            </p>
-            {excelStale ? (
-              <p className="mt-2 max-w-3xl rounded-xl border-2 border-amber-500 bg-amber-50 px-4 py-3 text-sm font-bold leading-relaxed text-amber-950">
+            {excelHelper === 'missing' ? (
+              <p className="mt-3 max-w-3xl rounded-xl border-2 border-slate-800 bg-white px-4 py-3 text-sm font-bold leading-relaxed text-slate-900">
+                このパソコンにはExcel受付が入っていないため、簡易表示です。Excelの用紙どおりにするには、
+                <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
+                  Excel受付を入れる
+                </a>
+                を一度だけ行ってください。一度入れたあとは、別の請求書もボタンを押すだけで出ます。「Windows によって PC が保護されました」と出たら、「詳細情報」から実行します。
+              </p>
+            ) : null}
+            {excelHelper === 'stale' ? (
+              <p className="mt-3 max-w-3xl rounded-xl border-2 border-amber-500 bg-amber-50 px-4 py-3 text-sm font-bold leading-relaxed text-amber-950">
                 2回目以降の請求書が止まるときは、
                 <a href="/api/invoices/helper" className="mx-1 font-black underline">
                   Excel受付を入れ直す
@@ -1412,9 +1420,9 @@ export default function BillingClient() {
                 confirmControl(selected, unitsOf(selected)[0])
               )}
               {outputControls(selected, true, 'detail')}
-              {invoiceTemplateFor(selected.name, selected.code) ? (
+              {invoiceTemplateFor(selected.name, selected.code) && (excelHelper === 'missing' || excelHelper === 'stale') ? (
                 <a href="/api/invoices/helper" className="text-xs font-black text-slate-900 underline">
-                  Excel受付を入れる（このパソコンで一度だけ）
+                  {excelHelper === 'stale' ? 'Excel受付を入れ直す' : 'Excel受付を入れる（このパソコンで一度だけ）'}
                 </a>
               ) : null}
               <button type="button" onClick={() => setDetail(null)} className="h-9 px-3 rounded-lg border border-slate-300 text-sm font-extrabold">

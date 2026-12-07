@@ -156,8 +156,8 @@ export const MASTER_FORMS: MasterDefinition[] = [
         name: '担当',
         fields: [
           autoCode('code', '担当者コード'),
-          text('customer_code', '得意先コード'),
-          text('customer_name', '得意先名'),
+          autoCode('customer_code', '得意先コード'),
+          text('customer_name', '得意先'),
           text('name', '担当者名', true),
           text('tel', '携帯番号'),
           text('email', 'メールアドレス'),

@@ -38,6 +38,7 @@ export default function MastersClient() {
   const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [customers, setCustomers] = useState<{ code: string; name: string }[]>([]);
   const pointTicket = useRef(0);
 
   const master = useMemo(
@@ -74,6 +75,26 @@ export default function MastersClient() {
       cancelled = true;
     };
   }, [companyId, master]);
+
+  useEffect(() => {
+    if (!companyId || master.table !== 'customer_contacts') return;
+    let cancelled = false;
+    supabase
+      .from('customers')
+      .select('code, name')
+      .eq('company_id', companyId)
+      .order('code')
+      .then(({ data }) => {
+        if (cancelled) return;
+        const list = (data ?? [])
+          .map((row) => ({ code: String(row.code || '').trim(), name: String(row.name || '').trim() }))
+          .filter((row) => row.code && row.name);
+        setCustomers(list);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, master.table]);
 
   useEffect(() => {
     if (!companyId) return;
@@ -459,12 +480,38 @@ export default function MastersClient() {
                               {field.label}
                               {field.required ? ' *' : ''}
                             </span>
-                            {field.auto ? (
+                            {master.table === 'customer_contacts' && field.key === 'customer_name' ? (
+                              <select
+                                value={draft.customer_code || ''}
+                                onChange={(event) => {
+                                  const code = event.target.value;
+                                  const hit = customers.find((item) => item.code === code);
+                                  setDraft((current) => ({
+                                    ...current,
+                                    customer_code: code,
+                                    customer_name: hit?.name || '',
+                                  }));
+                                }}
+                                className="mt-1 h-10 w-full rounded-xl border border-slate-300 bg-white px-3 font-bold"
+                              >
+                                <option value="">得意先を選択</option>
+                                {draft.customer_code && !customers.some((item) => item.code === draft.customer_code) ? (
+                                  <option value={draft.customer_code}>{draft.customer_name || draft.customer_code}</option>
+                                ) : null}
+                                {customers.map((item) => (
+                                  <option key={item.code} value={item.code}>
+                                    {item.code}　{item.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : field.auto ? (
                               <p className="mt-1 flex h-10 items-center rounded-xl bg-slate-100 px-3 font-bold text-slate-800">
                                 {draft[field.key] ||
                                   (field.key === 'latitude' || field.key === 'longitude'
                                     ? '住所を入れると自動で出ます'
-                                    : '保存すると自動で付きます')}
+                                    : field.key === 'customer_code'
+                                      ? '得意先を選ぶと入ります'
+                                      : '保存すると自動で付きます')}
                               </p>
                             ) : field.kind === 'textarea' ? (
                               <textarea
