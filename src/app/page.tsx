@@ -25,6 +25,7 @@ import SiteRegisterDialog, { type SiteDraft } from '@/components/site-register-d
 import PrintPreview, { type PrintKind } from '@/components/print-preview';
 import SuggestInput, { type SuggestOption } from '@/components/suggest-input';
 import NamePicker from '@/components/name-picker';
+import DispatchMonthBoard, { type MonthDispatch } from '@/components/dispatch-month-board';
 import AttachDialog from '@/components/attach-dialog';
 import EarthLink from '@/components/earth-link';
 import WhiteMapDialog from '@/components/white-map';
@@ -92,6 +93,7 @@ interface DispatchRecord {
 interface ExtraLine {
   id?: string;
   item_name: string;
+  model?: string;
   quantity: number;
   unit: string;
   unit_price: number;
@@ -207,6 +209,7 @@ async function fetchCompanyRows(table: string, companyId: string, orderColumn: s
 export default function CraneProApp() {
   const [companyId, setCompanyId] = useState<string>('');
   const [boardDate, setBoardDate] = useState<string>('');
+  const [boardView, setBoardView] = useState<'day' | 'month'>('day');
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [dispatches, setDispatches] = useState<DispatchRecord[]>([]);
   const dispatchesRef = useRef(dispatches);
@@ -239,6 +242,7 @@ export default function CraneProApp() {
   const [extraProducts, setExtraProducts] = useState<any[]>([]);
   const [monthCounts, setMonthCounts] = useState<Record<string, number>>({});
   const [openDays, setOpenDays] = useState<Record<string, boolean>>({});
+  const [monthJobs, setMonthJobs] = useState<MonthDispatch[]>([]);
   const [printRequest, setPrintRequest] = useState<{ kind: PrintKind; jobId: string } | null>(null);
   const [contacts, setContacts] = useState<ContactPerson[]>([]);
   const [contactsLocked, setContactsLocked] = useState(false);
@@ -386,26 +390,28 @@ export default function CraneProApp() {
     const end = `${boardMonth}-${String(last).padStart(2, '0')}`;
     supabase
       .from('dispatches')
-      .select('work_date, operator_name, supplier_name, is_cancelled')
+      .select('work_date, customer_name, site_name, requested_model, operator_name, supplier_name, is_cancelled, is_day_off')
       .eq('company_id', companyId)
       .gte('work_date', `${boardMonth}-01`)
       .lte('work_date', end)
       .then(({ data }) => {
         if (cancelled) return;
+        const rows = (data ?? []) as MonthDispatch[];
         const counts: Record<string, number> = {};
         const open: Record<string, boolean> = {};
-        for (const row of data ?? []) {
+        for (const row of rows) {
           const day = String(row.work_date);
           counts[day] = (counts[day] ?? 0) + 1;
-          if (isUnassigned(row)) open[day] = true;
+          if (isUnassigned({ operator_name: row.operator_name || '', supplier_name: row.supplier_name || '', is_cancelled: Boolean(row.is_cancelled) })) open[day] = true;
         }
+        setMonthJobs(rows);
         setMonthCounts(counts);
         setOpenDays(open);
       });
     return () => {
       cancelled = true;
     };
-  }, [companyId, boardMonth, dispatches.map((row) => `${row.id}:${isUnassigned(row) ? 1 : 0}`).join(',')]);
+  }, [companyId, boardMonth, dispatches.map((row) => `${row.id}:${row.requested_model}:${row.site_name}:${row.customer_name}:${row.operator_name}:${row.supplier_name}:${row.is_cancelled ? 1 : 0}:${row.is_day_off ? 1 : 0}`).join('|')]);
 
   // 追加した行が画面外にあるときは、そこまでなめらかに移動して強調する
   const revealRow = (id: string) => {
@@ -762,6 +768,7 @@ export default function CraneProApp() {
     const loaded: ExtraLine[] = (data || []).map((d) => ({
       id: d.id,
       item_name: d.item_name || '',
+      model: d.model || '',
       quantity: Number(d.quantity ?? 1),
       unit: d.unit || String(extraProducts.find((p) => p.name === d.item_name)?.unit_name || ''),
       unit_price: Number(d.unit_price ?? 0),
@@ -897,6 +904,7 @@ export default function CraneProApp() {
       end_time: selectedJob.end_time,
       work_hours: selectedJob.work_hours,
       unit_price: selectedJob.unit_price,
+      requested_model: selectedJob.requested_model,
       total_sales_amount: grandTotal > 0 ? grandTotal : selectedJob.unit_price,
       site_name: selectedJob.site_name,
       site_code: selectedJob.site_code,
@@ -946,19 +954,22 @@ export default function CraneProApp() {
     // 付帯売上明細の入れ替え保存
     await supabase.from('dispatch_extras').delete().eq('dispatch_id', selectedJob.id);
     if (validExtras.length > 0) {
-      await supabase.from('dispatch_extras').insert(
-        validExtras.map((e, idx) => ({
-          company_id: companyId,
-          dispatch_id: selectedJob.id,
-          item_name: e.item_name,
-          quantity: Number(e.quantity || 0),
-          unit: e.unit,
-          unit_price: Number(e.unit_price || 0),
-          amount: Number(e.quantity || 0) * Number(e.unit_price || 0),
-          notes: e.notes,
-          sort_order: idx,
-        }))
-      );
+      const extraRows = validExtras.map((e, idx) => ({
+        company_id: companyId,
+        dispatch_id: selectedJob.id,
+        item_name: e.item_name,
+        model: e.model || selectedJob.requested_model || '',
+        quantity: Number(e.quantity || 0),
+        unit: e.unit,
+        unit_price: Number(e.unit_price || 0),
+        amount: Number(e.quantity || 0) * Number(e.unit_price || 0),
+        notes: e.notes,
+        sort_order: idx,
+      }));
+      const extraSave = await supabase.from('dispatch_extras').insert(extraRows);
+      if (extraSave.error && /model/i.test(extraSave.error.message)) {
+        await supabase.from('dispatch_extras').insert(extraRows.map(({ model: _model, ...row }) => row));
+      }
     }
 
     // 庸車への支払付帯明細の入れ替え保存
@@ -1514,7 +1525,25 @@ export default function CraneProApp() {
             </p>
           )}
           <div className="flex flex-wrap items-center gap-x-2 gap-y-2 2xl:flex-nowrap 2xl:gap-4">
-            <h1 className="order-1 shrink-0 text-xl md:text-3xl font-extrabold text-slate-900 tracking-tight">配車管理</h1>
+            <div className="order-1 flex shrink-0 items-center gap-2">
+              <h1 className="text-xl md:text-3xl font-extrabold text-slate-900 tracking-tight">配車管理</h1>
+              <div className="flex rounded-xl border border-slate-300 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setBoardView('day')}
+                  className={`h-8 rounded-lg px-2.5 text-xs font-black md:h-9 md:px-3 md:text-sm ${boardView === 'day' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+                >
+                  この日
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoardView('month')}
+                  className={`h-8 rounded-lg px-2.5 text-xs font-black md:h-9 md:px-3 md:text-sm ${boardView === 'month' ? 'bg-slate-900 text-white' : 'text-slate-600'}`}
+                >
+                  一覧
+                </button>
+              </div>
+            </div>
 
             <div className="order-2 ml-auto flex shrink-0 items-center gap-1.5 2xl:order-3 2xl:gap-2">
               {copiedRow && (
@@ -1614,7 +1643,11 @@ export default function CraneProApp() {
           </div>
         </div>
 
-        {monthDays.length > 0 && (
+        {boardView === 'month' ? (
+          <DispatchMonthBoard days={monthDays} jobs={monthJobs} onOpen={(day) => { setBoardDate(day); setBoardView('day'); }} />
+        ) : null}
+
+        {boardView === 'day' && monthDays.length > 0 && (
           <div ref={dayStripRef} className="flex flex-nowrap md:flex-wrap gap-1 mb-3 md:mb-4 overflow-x-auto md:overflow-visible pb-1">
             {monthDays.map((day) => {
               const count = monthCounts[day] ?? 0;
@@ -1648,6 +1681,8 @@ export default function CraneProApp() {
           </div>
         )}
 
+        {boardView === 'day' ? (
+        <>
         {/* ステータス絞り込みタブ */}
         <div className="flex items-center gap-2 mb-4">
           {[
@@ -2342,6 +2377,8 @@ export default function CraneProApp() {
             </div>
           </>
         )}
+        </>
+        ) : null}
       </main>
 
       {/* 詳細・売上・庸車・作業指示モーダル */}
@@ -2559,6 +2596,18 @@ export default function CraneProApp() {
                   {/* 基本料金（8時間） */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200">
                     <h3 className="font-extrabold text-sm text-slate-800 mb-3">基本料金（8時間）</h3>
+                    <div className="mb-3">
+                      <label className="block text-xs font-bold text-slate-600 mb-1">機種</label>
+                      <NamePicker
+                        freeText
+                        value={selectedJob.requested_model || ''}
+                        items={modelItems}
+                        title="機種を選ぶ"
+                        placeholder="機種を選ぶ"
+                        onSelect={(name) => setSelectedJob({ ...selectedJob, requested_model: name })}
+                        className="h-11 w-full rounded-xl border border-slate-300 px-3 font-extrabold"
+                      />
+                    </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       <div>
                         <label className="block text-xs font-bold text-slate-600 mb-1">
@@ -2627,7 +2676,7 @@ export default function CraneProApp() {
                     <div className="space-y-2">
                       {extras.map((line, i) => (
                         <div key={i} className="grid grid-cols-12 gap-2 items-center">
-                          <div className="col-span-4 min-w-0">
+                          <div className="col-span-2 min-w-0">
                             <NamePicker
                               freeText
                               value={line.item_name}
@@ -2643,6 +2692,21 @@ export default function CraneProApp() {
                               }}
                               onCreate={() => registerExtra(i)}
                               className="h-10 w-full px-2.5 rounded-lg border border-slate-300 text-sm font-bold"
+                            />
+                          </div>
+                          <div className="col-span-2 min-w-0">
+                            <NamePicker
+                              freeText
+                              value={line.model || selectedJob.requested_model || ''}
+                              items={modelItems}
+                              title="付帯の機種を選ぶ"
+                              placeholder="機種"
+                              onSelect={(name) => {
+                                const next = [...extras];
+                                next[i] = { ...next[i], model: name };
+                                setExtras(next);
+                              }}
+                              className="h-10 w-full rounded-lg border border-slate-300 px-2 text-sm font-bold"
                             />
                           </div>
                           <input

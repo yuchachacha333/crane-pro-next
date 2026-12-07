@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { nextMasterCode } from '@/lib/next-code';
 import { supabase } from '@/lib/supabase';
 
@@ -80,8 +81,8 @@ export default function ContactRegisterDialog({ companyId, draft, onClose, onCre
     });
   }
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+  return createPortal(
+    <div className="fixed inset-0 z-[90] bg-slate-950/50 flex items-center justify-center p-4">
       <form
         className="bg-white w-full max-w-md rounded-2xl shadow-2xl p-5"
         onSubmit={(event) => {
@@ -116,6 +117,7 @@ export default function ContactRegisterDialog({ companyId, draft, onClose, onCre
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import EarthLink from '@/components/earth-link';
+import MasterContactFields from '@/components/master-contact-fields';
 import { lookupPostal } from '@/lib/address-lookup';
 import { toHalfwidthTime } from '@/lib/time-text';
 import { nextMasterCode } from '@/lib/next-code';
@@ -227,14 +228,17 @@ export default function SiteRegisterDialog({ companyId, draft, onClose, onCreate
               className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold"
             />
           </label>
-          <label className="block text-xs font-extrabold text-slate-600">
-            担当者
-            <input value={contactName} onChange={(event) => setContactName(event.target.value)} className="mt-1 w-full h-10 rounded-xl border border-slate-300 px-3 font-bold" />
-          </label>
-          <label className="block text-xs font-extrabold text-slate-600">
-            携帯
-            <input value={contactTel} onChange={(event) => setContactTel(event.target.value)} className="mt-1 w-full h-10 rounded-xl border border-slate-300 px-3 font-bold" />
-          </label>
+          <MasterContactFields
+            companyId={companyId}
+            customerCode={draft.customerCode}
+            customerName={draft.customerName}
+            name={contactName}
+            tel={contactTel}
+            onChange={(next) => {
+              setContactName(next.name);
+              setContactTel(next.tel);
+            }}
+          />
           <label className="block text-xs font-extrabold text-slate-600">
             標準入場
             <input value={entryTime} onChange={(event) => setEntryTime(event.target.value)} className="mt-1 w-full h-10 rounded-xl border border-slate-300 px-3 font-bold" />

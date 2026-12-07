@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Save, Search, Trash2 } from 'lucide-react';
 import AppSidebar from '@/components/app-sidebar';
+import MasterContactFields from '@/components/master-contact-fields';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 import { lookupPostal } from '@/lib/address-lookup';
 import { formatCoordinate, geocodeAddress } from '@/lib/geo';
@@ -474,7 +475,19 @@ export default function MastersClient() {
                     <fieldset key={group.name}>
                       <legend className="text-xs font-extrabold text-slate-500 mb-2">{group.name}</legend>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {group.fields.map((field) => (
+                        {group.fields.map((field) =>
+                          master.table === 'sites' && field.key === 'contact_tel' ? null : master.table === 'sites' && field.key === 'contact_name' ? (
+                          <div key={field.key} className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
+                            <MasterContactFields
+                              companyId={companyId}
+                              customerCode={draft.customer_code || ''}
+                              customerName={draft.customer_name || ''}
+                              name={draft.contact_name || ''}
+                              tel={draft.contact_tel || ''}
+                              onChange={(next) => setDraft((current) => ({ ...current, contact_name: next.name, contact_tel: next.tel }))}
+                            />
+                          </div>
+                        ) : (
                           <label key={field.key} className={field.kind === 'textarea' ? 'sm:col-span-2 block' : 'block'}>
                             <span className="text-xs font-extrabold text-slate-600">
                               {field.label}
