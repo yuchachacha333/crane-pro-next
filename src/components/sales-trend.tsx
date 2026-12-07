@@ -19,10 +19,10 @@ function yenShort(value: number) {
 }
 
 const SLICES = [
-  { key: 'ownIncome' as const, label: '配車収入', color: '#0f766e' },
-  { key: 'margin' as const, label: '他社配車のマージン', color: '#f59e0b' },
-  { key: 'cost' as const, label: '外注費', color: '#64748b' },
-  { key: 'unassignedSales' as const, label: '未配車', color: '#7c3aed' },
+  { key: 'ownIncome' as const, label: '配車収入', color: '#4f46e5', ink: '#ffffff' },
+  { key: 'margin' as const, label: '他社配車のマージン', color: '#0284c7', ink: '#ffffff' },
+  { key: 'cost' as const, label: '外注費', color: '#94a3b8', ink: '#0f172a' },
+  { key: 'unassignedSales' as const, label: '未配車', color: '#f43f5e', ink: '#ffffff' },
 ];
 
 function Pie({ parts }: { parts: SalesSplit }) {
@@ -71,7 +71,7 @@ function Pie({ parts }: { parts: SalesSplit }) {
           const shown = rings.find((item) => item.key === slice.key);
           return (
             <li key={slice.key} className="flex items-start gap-2">
-              <span className="mt-1 h-3 w-3 shrink-0 rounded-full" style={{ background: slice.color }} />
+              <span className="mt-1 h-3 w-3 shrink-0" style={{ background: slice.color }} />
               <span>
                 <span className="block text-slate-600">{slice.label}</span>
                 <span className="text-base font-black text-black">
@@ -122,10 +122,10 @@ function Bars({ months, byMonth }: { months: string[]; byMonth: Map<string, Sale
           const x = left + index * slot + 10;
           let y = base;
           const layers = [
-            { key: 'cost', value: Math.max(0, parts?.cost ?? 0), color: '#64748b' },
-            { key: 'margin', value: Math.max(0, parts?.margin ?? 0), color: '#f59e0b' },
-            { key: 'open', value: Math.max(0, parts?.unassignedSales ?? 0), color: '#7c3aed' },
-            { key: 'own', value: Math.max(0, parts?.ownIncome ?? 0), color: '#0f766e' },
+            { key: 'cost', value: Math.max(0, parts?.cost ?? 0), color: '#94a3b8', ink: '#0f172a' },
+            { key: 'margin', value: Math.max(0, parts?.margin ?? 0), color: '#0284c7', ink: '#ffffff' },
+            { key: 'open', value: Math.max(0, parts?.unassignedSales ?? 0), color: '#f43f5e', ink: '#ffffff' },
+            { key: 'own', value: Math.max(0, parts?.ownIncome ?? 0), color: '#4f46e5', ink: '#ffffff' },
           ];
           const drawn = layers.map((layer) => {
             const h = (layer.value / peak) * plotH;
@@ -138,9 +138,9 @@ function Bars({ months, byMonth }: { months: string[]; byMonth: Map<string, Sale
               {drawn.map((layer) =>
                 layer.h > 0 ? (
                   <g key={layer.key}>
-                    <rect x={x} y={layer.y} width="32" height={layer.h + (layer.key === 'cost' ? 0 : 8)} rx="8" fill={layer.color} />
+                    <rect x={x} y={layer.y} width="32" height={layer.h} fill={layer.color} />
                     {layer.h >= 22 ? (
-                      <text x={x + 16} y={layer.y + layer.h / 2 + 4} textAnchor="middle" fontSize="10" fontWeight="800" fill="#fff">
+                      <text x={x + 16} y={layer.y + layer.h / 2 + 4} textAnchor="middle" fontSize="10" fontWeight="800" fill={layer.ink}>
                         {yenShort(layer.value)}
                       </text>
                     ) : null}
@@ -164,8 +164,8 @@ function Bars({ months, byMonth }: { months: string[]; byMonth: Map<string, Sale
 export function SalesCards({ parts, jobCount }: { parts: SalesSplit; jobCount: number }) {
   const cards = [
     { label: '総売上', value: money(parts.sales), sub: `${jobCount}件`, tone: '' },
-    { label: '配車収入', value: money(parts.ownIncome), sub: `自社オペレーター ${parts.ownCount}件`, tone: 'border-teal-600 bg-teal-50' },
-    { label: '他社配車のマージン', value: money(parts.margin), sub: `他社へ配車した ${parts.outsourcedCount}件`, tone: 'border-amber-500 bg-amber-50' },
+    { label: '配車収入', value: money(parts.ownIncome), sub: `自社オペレーター ${parts.ownCount}件`, tone: 'border-indigo-500 bg-indigo-50' },
+    { label: '他社配車のマージン', value: money(parts.margin), sub: `他社へ配車した ${parts.outsourcedCount}件`, tone: 'border-sky-600 bg-sky-50' },
     { label: '外注費', value: money(parts.cost), sub: parts.costMissing ? `仕入額が未設定 ${parts.costMissing}件` : '他社へ支払う金額', tone: '' },
     {
       label: '粗利益',
@@ -179,7 +179,7 @@ export function SalesCards({ parts, jobCount }: { parts: SalesSplit; jobCount: n
       label: '未配車',
       value: money(parts.unassignedSales),
       sub: `オペレーターも庸車も空 ${parts.unassignedCount}件`,
-      tone: 'border-violet-400 bg-violet-50',
+      tone: 'border-rose-400 bg-rose-50',
     });
   }
   return (
@@ -268,7 +268,7 @@ export default function SalesTrend({
           <div className="mb-3 flex flex-wrap gap-3 text-xs font-extrabold text-slate-700">
             {SLICES.filter((slice) => slice.key !== 'unassignedSales' || parts.unassignedCount > 0).map((slice) => (
               <span key={slice.key} className="inline-flex items-center gap-1">
-                <span className="h-3 w-3 rounded-sm" style={{ background: slice.color }} />
+                <span className="h-3 w-3" style={{ background: slice.color }} />
                 {slice.label}
               </span>
             ))}
