@@ -26,6 +26,7 @@ import PrintPreview, { type PrintKind } from '@/components/print-preview';
 import SuggestInput, { type SuggestOption } from '@/components/suggest-input';
 import NamePicker from '@/components/name-picker';
 import AttachDialog from '@/components/attach-dialog';
+import EarthLink from '@/components/earth-link';
 import WhiteMapDialog from '@/components/white-map';
 import NearbyPartners, { type CallNumber, type NearbyPartner } from '@/components/nearby-partners';
 import { supabase, getDefaultCompanyId } from '@/lib/supabase';
@@ -1841,14 +1842,17 @@ export default function CraneProApp() {
                                 onCreate={() => registerSite(row)}
                                 className="w-full h-8 px-2.5 bg-transparent font-bold focus:bg-white focus:ring-2 focus:ring-teal-600 outline-none"
                               />
-                              <input
-                                type="text"
-                                value={row.client_job_code || ''}
-                                placeholder="工事コード"
-                                title="請求書に載せる客先の現場コード・工事コード。マスタの現場コードとは別です。"
-                                onChange={(e) => handleUpdateField(row.id, { client_job_code: e.target.value })}
-                                className="w-full h-7 border-t border-slate-200 bg-amber-50/80 px-2.5 text-[11px] font-bold text-slate-700 outline-none focus:bg-white"
-                              />
+                              <div className="flex h-7 items-center border-t border-slate-200 bg-amber-50/80">
+                                <input
+                                  type="text"
+                                  value={row.client_job_code || ''}
+                                  placeholder="工事コード"
+                                  title="請求書に載せる客先の現場コード・工事コード。マスタの現場コードとは別です。"
+                                  onChange={(e) => handleUpdateField(row.id, { client_job_code: e.target.value })}
+                                  className="min-w-0 flex-1 h-full bg-transparent px-2.5 text-[11px] font-bold text-slate-700 outline-none focus:bg-white"
+                                />
+                                <EarthLink address={siteAddress} />
+                              </div>
                             </div>
                             {(row.site_name?.trim() || addressOf(row)) && (
                               <div className="flex shrink-0 flex-col border-l border-slate-200">
@@ -2115,17 +2119,20 @@ export default function CraneProApp() {
                         className={fieldClass}
                       />
                     </label>
-                    <label className="block">
+                    <div>
                       <span className="text-[11px] font-extrabold text-slate-500">工事コード（請求書）</span>
-                      <input
-                        type="text"
-                        value={row.client_job_code || ''}
-                        placeholder="客先の現場コード・工事コード"
-                        title="マスタの現場コードとは別です。請求書の現場名の下に出ます。"
-                        onChange={(e) => handleUpdateField(row.id, { client_job_code: e.target.value })}
-                        className={fieldClass}
-                      />
-                    </label>
+                      <span className="mt-1 flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={row.client_job_code || ''}
+                          placeholder="客先の現場コード・工事コード"
+                          title="マスタの現場コードとは別です。請求書の現場名の下に出ます。"
+                          onChange={(e) => handleUpdateField(row.id, { client_job_code: e.target.value })}
+                          className={fieldClass}
+                        />
+                        <EarthLink address={siteAddress} size="md" />
+                      </span>
+                    </div>
                     {row.site_name?.trim() && (
                       <button
                         type="button"
@@ -2746,14 +2753,17 @@ export default function CraneProApp() {
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">工事コード（請求書）</label>
-                      <input
-                        type="text"
-                        value={selectedJob.client_job_code || ''}
-                        placeholder="客先の現場コード・工事コード"
-                        title="マスタの現場コードとは別です。東栄住宅・住友林業・群峰アクシアなどの請求書に出します。"
-                        onChange={(e) => setSelectedJob({ ...selectedJob, client_job_code: e.target.value })}
-                        className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
-                      />
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={selectedJob.client_job_code || ''}
+                          placeholder="客先の現場コード・工事コード"
+                          title="マスタの現場コードとは別です。東栄住宅・住友林業・群峰アクシアなどの請求書に出します。"
+                          onChange={(e) => setSelectedJob({ ...selectedJob, client_job_code: e.target.value })}
+                          className="w-full h-11 px-3 rounded-xl border border-slate-300 font-bold"
+                        />
+                        <EarthLink address={addressOf(selectedJob)} size="md" />
+                      </div>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">現場住所</label>

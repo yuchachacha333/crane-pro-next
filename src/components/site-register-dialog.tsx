@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import EarthLink from '@/components/earth-link';
 import { lookupPostal } from '@/lib/address-lookup';
 import { toHalfwidthTime } from '@/lib/time-text';
 import { nextMasterCode } from '@/lib/next-code';
@@ -184,16 +185,19 @@ export default function SiteRegisterDialog({ companyId, draft, onClose, onCreate
             現場名
             <input value={name} onChange={(event) => setName(event.target.value)} className="mt-1 w-full h-10 rounded-xl border border-slate-300 px-3 font-bold" />
           </label>
-          <label className="sm:col-span-2 block text-xs font-extrabold text-slate-600">
+          <div className="sm:col-span-2 text-xs font-extrabold text-slate-600">
             客先の現場コード・工事コード
-            <input
-              value={guestCode}
-              onChange={(event) => setGuestCode(event.target.value)}
-              placeholder="東栄住宅・住友林業・群峰アクシアなどの請求書に載せるコード"
-              className="mt-1 w-full h-10 rounded-xl border border-slate-300 px-3 font-bold"
-            />
+            <span className="mt-1 flex items-center gap-1">
+              <input
+                value={guestCode}
+                onChange={(event) => setGuestCode(event.target.value)}
+                placeholder="東栄住宅・住友林業・群峰アクシアなどの請求書に載せるコード"
+                className="w-full h-10 rounded-xl border border-slate-300 px-3 font-bold"
+              />
+              <EarthLink address={address} size="md" />
+            </span>
             <span className="mt-1 block font-medium text-slate-400">上の現場コード（自動採番）とは別です。請求書の現場名の下に出ます。</span>
-          </label>
+          </div>
           <label className="sm:col-span-2 block text-xs font-extrabold text-slate-600">
             得意先
             <input value={draft.customerName} readOnly className="mt-1 w-full h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold" />
