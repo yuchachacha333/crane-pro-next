@@ -2,8 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
+import SalesTrend from '@/components/sales-trend';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
+import { splitSales } from '@/lib/sales-split';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
 type Job = {
@@ -25,7 +27,7 @@ type Job = {
 type Extra = { name: string; amount: number };
 type Row = Job & { base: number | null; extras: Extra[]; extraTotal: number; amount: number };
 type Group = { key: string; name: string; rows: Row[]; sales: number; extra: number; cost: number; costMissing: number; unpriced: number };
-type View = 'customer' | 'supplier' | 'model';
+type View = 'customer' | 'supplier' | 'model' | 'trend';
 
 const money = (v: number) => `¥${Math.round(v).toLocaleString('ja-JP')}`;
 
@@ -42,17 +44,72 @@ function shiftMonth(month: string, delta: number) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
+async function loadSalesRows(companyId: string, start: string, end: string): Promise<{ rows: Row[]; error: string }> {
+  const from = start <= end ? start : end;
+  const to = start <= end ? end : start;
+  const res = await supabase
+    .from('dispatches')
+    .select('*')
+    .eq('company_id', companyId)
+    .gte('work_date', from)
+    .lte('work_date', to)
+    .order('work_date', { ascending: true });
+  if (res.error) return { rows: [], error: res.error.message };
+  const jobs = ((res.data ?? []) as Job[]).filter((job) => !job.is_cancelled && !job.is_day_off);
+  const modelRes = await supabase
+    .from('machine_models')
+    .select('name, standard_price_a, night_standard_price')
+    .eq('company_id', companyId);
+  const models = (modelRes.error ? [] : (modelRes.data ?? [])) as ModelPrice[];
+  const remembered = await rememberedUnitPrices(
+    companyId,
+    jobs
+      .filter((job) => finitePrice(job.unit_price) == null)
+      .map((job) => ({
+        customerCode: job.customer_code || '',
+        customerName: job.customer_name || '',
+        model: job.requested_model || '',
+        shift: job.shift_type || '',
+      }))
+  );
+  const map: Record<string, Extra[]> = {};
+  const ids = jobs.map((job) => job.id);
+  for (let i = 0; i < ids.length; i += 100) {
+    const ex = await supabase
+      .from('dispatch_extras')
+      .select('dispatch_id, item_name, amount')
+      .in('dispatch_id', ids.slice(i, i + 100));
+    for (const line of ex.data ?? []) {
+      (map[String(line.dispatch_id)] ??= []).push({ name: String(line.item_name || '付帯'), amount: Number(line.amount || 0) });
+    }
+  }
+  return {
+    error: '',
+    rows: jobs.map((job) => {
+      const extras = map[job.id] ?? [];
+      const extraTotal = extras.reduce((sum, extra) => sum + extra.amount, 0);
+      const base = resolveBasePrice(job, extraTotal, models, remembered);
+      return { ...job, base, extras, extraTotal, amount: (base ?? 0) + extraTotal };
+    }),
+  };
+}
+
 export default function SalesClient() {
   const [companyId, setCompanyId] = useState('');
   const [month, setMonth] = useState('');
   const [view, setView] = useState<View>('customer');
   const [rows, setRows] = useState<Row[]>([]);
+  const [trendRows, setTrendRows] = useState<Row[]>([]);
+  const [range, setRange] = useState<{ start: string; end: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [trendLoading, setTrendLoading] = useState(false);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<string | null>(null);
 
   useEffect(() => {
-    setMonth(getTodayIso().slice(0, 7));
+    const today = getTodayIso();
+    setMonth(today.slice(0, 7));
+    setRange({ start: `${today.slice(0, 4)}-01-01`, end: `${today.slice(0, 4)}-12-31` });
     getDefaultCompanyId()
       .then(setCompanyId)
       .catch((err: Error) => setError(err.message));
@@ -64,76 +121,47 @@ export default function SalesClient() {
     setLoading(true);
     setOpen(null);
     const { start, end } = monthRange(month);
-    (async () => {
-      const res = await supabase
-        .from('dispatches')
-        .select('*')
-        .eq('company_id', companyId)
-        .gte('work_date', start)
-        .lte('work_date', end)
-        .order('work_date', { ascending: true });
-      if (cancelled) return;
-      if (res.error) {
-        setError(res.error.message);
+    loadSalesRows(companyId, start, end)
+      .then((loaded) => {
+        if (cancelled) return;
+        setError(loaded.error);
+        setRows(loaded.rows);
+        setLoading(false);
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setError(err.message);
         setRows([]);
         setLoading(false);
-        return;
-      }
-      const jobs = ((res.data ?? []) as Job[]).filter((j) => !j.is_cancelled && !j.is_day_off);
-      const modelRes = await supabase
-        .from('machine_models')
-        .select('name, standard_price_a, night_standard_price')
-        .eq('company_id', companyId);
-      const models = (modelRes.error ? [] : (modelRes.data ?? [])) as ModelPrice[];
-      if (cancelled) return;
-      const remembered = await rememberedUnitPrices(
-        companyId,
-        jobs
-          .filter((job) => finitePrice(job.unit_price) == null)
-          .map((job) => ({
-            customerCode: job.customer_code || '',
-            customerName: job.customer_name || '',
-            model: job.requested_model || '',
-            shift: job.shift_type || '',
-          }))
-      );
-      const map: Record<string, Extra[]> = {};
-      const ids = jobs.map((j) => j.id);
-      for (let i = 0; i < ids.length; i += 100) {
-        const ex = await supabase
-          .from('dispatch_extras')
-          .select('dispatch_id, item_name, amount')
-          .in('dispatch_id', ids.slice(i, i + 100));
-        for (const line of ex.data ?? []) {
-          (map[String(line.dispatch_id)] ??= []).push({ name: String(line.item_name || '付帯'), amount: Number(line.amount || 0) });
-        }
-      }
-      if (cancelled) return;
-      setError('');
-      setRows(
-        jobs.map((job) => {
-          const extras = map[job.id] ?? [];
-          const extraTotal = extras.reduce((s, e) => s + e.amount, 0);
-          const base = resolveBasePrice(job, extraTotal, models, remembered);
-          return { ...job, base, extras, extraTotal, amount: (base ?? 0) + extraTotal };
-        })
-      );
-      setLoading(false);
-    })();
+      });
     return () => {
       cancelled = true;
     };
   }, [companyId, month]);
 
-  const totals = useMemo(() => {
-    const sales = rows.reduce((s, r) => s + r.amount, 0);
-    const extra = rows.reduce((s, r) => s + r.extraTotal, 0);
-    const outsourced = rows.filter((r) => (r.supplier_name || '').trim());
-    const cost = outsourced.reduce((s, r) => s + Number(r.purchase_amount || 0), 0);
-    const costMissing = outsourced.filter((r) => r.purchase_amount == null).length;
-    const outsourcedSales = outsourced.reduce((s, r) => s + r.amount, 0);
-    return { sales, extra, cost, costMissing, outsourcedSales, count: rows.length };
-  }, [rows]);
+  useEffect(() => {
+    if (view !== 'trend' || !companyId || !range) return;
+    let cancelled = false;
+    setTrendLoading(true);
+    loadSalesRows(companyId, range.start, range.end)
+      .then((loaded) => {
+        if (cancelled) return;
+        setError(loaded.error);
+        setTrendRows(loaded.rows);
+        setTrendLoading(false);
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setError(err.message);
+        setTrendRows([]);
+        setTrendLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, companyId, range]);
+
+  const totals = useMemo(() => ({ ...splitSales(rows), count: rows.length }), [rows]);
 
   const groups = useMemo(() => {
     const bucket = new Map<string, Group>();
@@ -167,11 +195,11 @@ export default function SalesClient() {
     return list;
   }, [rows, view]);
 
-  const gross = totals.sales - totals.cost;
   const tabs: { key: View; label: string }[] = [
     { key: 'customer', label: '得意先別（売上）' },
     { key: 'supplier', label: '外注先別（支払）' },
     { key: 'model', label: '機種別' },
+    { key: 'trend', label: '期間の推移' },
   ];
 
   const th = 'border border-slate-500 px-3 py-2 font-extrabold whitespace-nowrap text-sm';
@@ -186,9 +214,10 @@ export default function SalesClient() {
           <div>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">売上集計</h1>
             <p className="text-sm text-slate-600 mt-1">
-              月ごとに、売上・外注への支払・粗利を内訳つきで見ます。基本単価は配車の単価を使い、未保存の行は得意先・機種の自動単価で計上します（キャンセルは除きます）。
+              自社で配車した収入は配車収入、他社へ配車した分は請求額から外注費を引いたマージンです。粗利益はその合計です。基本単価は配車の単価を使い、未保存の行は得意先・機種の自動単価で計上します（キャンセルは除きます）。
             </p>
           </div>
+          {view !== 'trend' && (
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => setMonth(shiftMonth(month, -1))} className="h-14 w-14 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black">
               ◀
@@ -203,25 +232,33 @@ export default function SalesClient() {
               ▶
             </button>
           </div>
+          )}
         </div>
 
         {error && <p className="mb-3 text-sm font-bold text-rose-700">{error}</p>}
 
+        {view !== 'trend' && (
         <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
-            { label: '売上合計', value: money(totals.sales), sub: `${totals.count}件` },
-            { label: 'うち付帯売上', value: money(totals.extra), sub: '' },
-            { label: '外注への支払', value: money(totals.cost), sub: totals.costMissing ? `仕入額が未設定の外注 ${totals.costMissing}件` : '' },
-            { label: '粗利', value: money(gross), sub: '売上 − 外注支払' },
-            { label: '粗利率', value: totals.sales ? `${Math.round((gross / totals.sales) * 1000) / 10}%` : '—', sub: '' },
+            { label: '総売上', value: money(totals.sales), sub: `${totals.count}件`, tone: '' },
+            { label: '配車収入', value: money(totals.ownIncome), sub: `自社で配車した ${totals.ownCount}件`, tone: 'border-teal-700 bg-teal-50' },
+            { label: '他社配車のマージン', value: money(totals.margin), sub: `他社へ配車した ${totals.outsourcedCount}件`, tone: 'border-amber-600 bg-amber-50' },
+            { label: '外注費', value: money(totals.cost), sub: totals.costMissing ? `仕入額が未設定 ${totals.costMissing}件` : '他社へ支払う金額', tone: '' },
+            {
+              label: '粗利益',
+              value: money(totals.gross),
+              sub: totals.sales ? `配車収入 + マージン　${Math.round((totals.gross / totals.sales) * 1000) / 10}%` : '配車収入 + マージン',
+              tone: '',
+            },
           ].map((card) => (
-            <div key={card.label} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div key={card.label} className={`rounded-2xl border border-slate-200 bg-white p-4 shadow-sm ${card.tone}`}>
               <div className="text-sm font-extrabold text-slate-600">{card.label}</div>
               <div className="mt-1 text-2xl font-black text-black">{card.value}</div>
               {card.sub && <div className="text-xs font-bold text-slate-600">{card.sub}</div>}
             </div>
           ))}
         </div>
+        )}
 
         <div className="mb-3 flex gap-2 overflow-x-auto">
           {tabs.map((t) => (
@@ -250,8 +287,19 @@ export default function SalesClient() {
             で、月に1回、請求書の総額と照らして確認・訂正できます。
           </p>
         )}
-        {loading && <p className="text-sm font-bold text-slate-600">集計しています...</p>}
+        {view !== 'trend' && loading && <p className="text-sm font-bold text-slate-600">集計しています...</p>}
 
+        {view === 'trend' && range && (
+          <SalesTrend
+            rows={trendRows}
+            start={range.start}
+            end={range.end}
+            loading={trendLoading}
+            onChange={setRange}
+          />
+        )}
+
+        {view !== 'trend' && (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] border-collapse text-base">
@@ -331,7 +379,7 @@ export default function SalesClient() {
                               {view !== 'model' && (
                                 <td className={`${td} text-right font-bold`}>
                                   {!hasSup ? (
-                                    '自社'
+                                    '配車収入'
                                   ) : (
                                     <>
                                       {view === 'customer' && <span className="mr-1 text-xs">{r.supplier_name}</span>}
@@ -341,7 +389,9 @@ export default function SalesClient() {
                                 </td>
                               )}
                               {view !== 'model' && (
-                                <td className={`${td} text-right font-bold`}>{hasSup && cost != null ? money(r.amount - cost) : '—'}</td>
+                                <td className={`${td} text-right font-bold`}>
+                                  {!hasSup ? (unpriced ? '—' : money(r.amount)) : cost != null ? money(r.amount - cost) : '—'}
+                                </td>
                               )}
                             </tr>
                           );
@@ -369,6 +419,7 @@ export default function SalesClient() {
             </table>
           </div>
         </section>
+        )}
       </main>
     </div>
   );
