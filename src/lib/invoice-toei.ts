@@ -1,5 +1,4 @@
 import JSZip from 'jszip';
-import { excelSerial } from '@/lib/invoice-fit';
 import { paginateRows } from '@/lib/invoice-lines';
 import type { InvoiceDraft } from '@/lib/invoice-templates';
 
@@ -102,7 +101,75 @@ function writeNumber(sheet: string, address: string, value: number) {
 function setCached(xml: string, address: string, value: number) {
   const pattern = new RegExp(`(<c r="${address}"[^>]*>\\s*<f\\b[^>]*?(?:/>|>[\\s\\S]*?</f>)\\s*<v>)[^<]*(</v>)`);
   if (!pattern.test(xml)) throw new Error(`ひな形の数式 ${address} を読めません`);
-  return xml.replace(pattern, `$1${formatNum(value)}$2`);
+  const shown = value === 0 ? '' : formatNum(value);
+  return xml.replace(pattern, `$1${shown}$2`);
+}
+
+/** 12月7日を 12/7 と書く。先頭の0は付けない */
+export function monthSlashDay(iso: string) {
+  const match = String(iso || '').match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!match) return '';
+  return `${Number(match[2])}/${Number(match[3])}`;
+}
+
+/** いまの表示のまま、0だけ出さない。38は #,##0、82は円表示 */
+const ZERO_HIDE_FORMATS = [
+  { id: '180', code: '#,##0_);[Red](#,##0);', styles: [8, 12, 74] },
+  { id: '181', code: '"¥"#,##0;[Red]"¥"\\-#,##0;', styles: [82] },
+];
+
+function mapCellXfs(block: string, edit: (xf: string, index: number) => string) {
+  let out = '';
+  let cursor = 0;
+  let index = 0;
+  while (cursor < block.length) {
+    const at = block.indexOf('<xf', cursor);
+    if (at < 0) {
+      out += block.slice(cursor);
+      break;
+    }
+    out += block.slice(cursor, at);
+    const openEnd = block.indexOf('>', at);
+    if (openEnd < 0) throw new Error('書式の xf を読めません');
+    const selfClosing = block[openEnd - 1] === '/';
+    const end = selfClosing ? openEnd + 1 : block.indexOf('</xf>', openEnd) + '</xf>'.length;
+    if (end <= openEnd) throw new Error('書式の xf を読めません');
+    out += edit(block.slice(at, end), index);
+    index += 1;
+    cursor = end;
+  }
+  return out;
+}
+
+function xmlAttr(text: string) {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+
+/** 金額の0は数式を残したまま表示しない */
+function hideZeroAmounts(styles: string) {
+  const pending = ZERO_HIDE_FORMATS.filter((fmt) => !styles.includes(`formatCode="${xmlAttr(fmt.code)}"`));
+  if (!styles.includes('<numFmts') || !styles.includes('</numFmts>')) throw new Error('ひな形の表示形式を読めません');
+  let xml = styles;
+  if (pending.length) {
+    const tags = pending.map((fmt) => `<numFmt numFmtId="${fmt.id}" formatCode="${xmlAttr(fmt.code)}"/>`).join('');
+    xml = xml
+      .replace(/<numFmts count="(\d+)"/, (_full, count: string) => `<numFmts count="${Number(count) + pending.length}"`)
+      .replace('</numFmts>', `${tags}</numFmts>`);
+  }
+  const styleToId = new Map<number, string>();
+  for (const fmt of ZERO_HIDE_FORMATS) {
+    for (const index of fmt.styles) styleToId.set(index, fmt.id);
+  }
+  const start = xml.indexOf('<cellXfs');
+  const end = xml.indexOf('</cellXfs>');
+  if (start < 0 || end < 0) throw new Error('ひな形の書式を読めません');
+  const next = mapCellXfs(xml.slice(start, end), (xf, index) => {
+    const formatId = styleToId.get(index);
+    if (!formatId) return xf;
+    if (!/numFmtId="\d+"/.test(xf)) throw new Error(`書式 ${index} に表示形式がありません`);
+    return xf.replace(/numFmtId="\d+"/, `numFmtId="${formatId}"`);
+  });
+  return xml.slice(0, start) + next + xml.slice(end);
 }
 
 function lineAmount(row: ToeiRow) {
@@ -115,6 +182,8 @@ export async function fillToeiPage(template: Buffer, header: { closeDate: string
   const zip = await JSZip.loadAsync(template);
   let sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
   let shared = await zip.file('xl/sharedStrings.xml')!.async('string');
+  const styles = await zip.file('xl/styles.xml')!.async('string');
+  zip.file('xl/styles.xml', hideZeroAmounts(styles));
 
   ({ sheet, shared } = writeText(sheet, shared, 'T1', header.closeDate));
   ({ sheet, shared } = writeText(sheet, shared, 'C7', header.branch));
@@ -135,7 +204,8 @@ export async function fillToeiPage(template: Buffer, header: { closeDate: string
     ({ sheet, shared } = writeText(sheet, shared, `I${line}`, row.work));
     if (row.qty != null) sheet = writeNumber(sheet, `L${line}`, row.qty);
     if (row.price != null) sheet = writeNumber(sheet, `N${line}`, row.price);
-    if (row.start) sheet = writeNumber(sheet, `R${line}`, excelSerial(row.start));
+    const completed = monthSlashDay(row.start);
+    if (completed) ({ sheet, shared } = writeText(sheet, shared, `T${line}`, completed));
     sheet = setCached(sheet, `P${line}`, amount);
   }
 
