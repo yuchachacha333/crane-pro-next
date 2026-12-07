@@ -9,6 +9,7 @@ import { billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
 import { isSumitomoCustomer, type InvoiceLine, type SumitomoLine } from '@/lib/invoice-sheet';
+import { invoiceConfirmLabel, invoiceLockMessage, invoiceOutputLabel, invoiceReady, type InvoiceOutputCounts } from '@/lib/invoice-lock';
 import { invoiceTemplateFor, isPerSiteTemplate } from '@/lib/invoice-templates';
 import type { SheetLayout } from '@/lib/sheet-layout';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
@@ -47,6 +48,7 @@ type Job = {
 type ExtraRow = { id?: string; name: string; quantity: number; unit: string; unit_price: number; amount: number };
 type BillJob = Job & { amount: number; missing: boolean; base: number | null; extraLines: ExtraRow[]; extraTotal: number };
 type SiteGroup = { name: string; jobCode: string; amount: number; jobs: BillJob[] };
+type BundleStep = { group: Group; unitIndex: number; n: number; total: number };
 type Group = {
   code: string;
   name: string;
@@ -60,6 +62,8 @@ type Group = {
 function money(value: number): string {
   return `¥${Math.round(value).toLocaleString('ja-JP')}`;
 }
+
+const CONFIRM_HINT = '確認OKを保存するには、Supabaseで supabase/invoice_confirmations.sql を実行してください';
 
 const MAIL_RULE = '▲'.repeat(23);
 
@@ -157,8 +161,13 @@ export default function BillingClient() {
   const pdfLock = useRef(false);
   // 請求書を出した記録（印刷・送付）。キーは「得意先コード|工事キー」
   const [issues, setIssues] = useState<Record<string, { print?: string; mail?: string }>>({});
+  const [confirmed, setConfirmed] = useState<Record<string, string>>({});
+  const [lockedIds, setLockedIds] = useState<Set<string>>(new Set());
   const [onlyOpen, setOnlyOpen] = useState(false);
-  const issueTarget = useRef<{ code: string; jobKey: string } | null>(null);
+  const [bundleLead, setBundleLead] = useState('');
+  const issueTarget = useRef<{ code: string; jobKey: string; jobIds: string[] } | null>(null);
+  const bundleRest = useRef<BundleStep[]>([]);
+  const [bundleNext, setBundleNext] = useState<(() => void) | null>(null);
 
   // 訂正処理から戻ってきた時は、同じ基準日・締め・得意先ページを開く
   useEffect(() => {
@@ -441,7 +450,7 @@ export default function BillingClient() {
       .eq('id', job.id)
       .eq('company_id', companyId);
     if (saveError) {
-      setError(saveError.message);
+      setError(invoiceLockMessage(saveError.message) || saveError.message);
       return;
     }
     setError('');
@@ -468,7 +477,7 @@ export default function BillingClient() {
       .eq('id', line.id)
       .eq('company_id', companyId);
     if (lineError) {
-      setError(lineError.message);
+      setError(invoiceLockMessage(lineError.message) || lineError.message);
       return;
     }
     const nextLines = job.extraLines.map((item, i) => (i === index ? { ...item, quantity, unit_price: unitPrice, amount } : item));
@@ -559,11 +568,51 @@ export default function BillingClient() {
         }
         setIssues(next);
       });
+    supabase
+      .from('invoice_confirmations')
+      .select('customer_code, job_key, confirmed_at')
+      .eq('company_id', companyId)
+      .eq('period_start', period.start)
+      .eq('close_key', close)
+      .then(({ data, error: confirmError }) => {
+        if (cancelled || confirmError) return;
+        const next: Record<string, string> = {};
+        for (const row of data ?? []) {
+          next[issueKey(String(row.customer_code || ''), String(row.job_key || ''))] = String(row.confirmed_at || '');
+        }
+        setConfirmed(next);
+      });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId, period?.start, close]);
+
+  useEffect(() => {
+    if (!companyId || jobs.length === 0) {
+      setLockedIds(new Set());
+      return;
+    }
+    let cancelled = false;
+    const ids = jobs.map((job) => job.id);
+    const locked = new Set<string>();
+    void (async () => {
+      for (let index = 0; index < ids.length; index += 100) {
+        const slice = ids.slice(index, index + 100);
+        const { data, error: lockError } = await supabase
+          .from('dispatch_invoice_locks')
+          .select('dispatch_id')
+          .eq('company_id', companyId)
+          .in('dispatch_id', slice);
+        if (cancelled || lockError) return;
+        for (const row of data ?? []) locked.add(String(row.dispatch_id));
+      }
+      if (!cancelled) setLockedIds(locked);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, jobs]);
 
   async function markIssued(kind: 'print' | 'mail') {
     const target = issueTarget.current;
@@ -583,7 +632,29 @@ export default function BillingClient() {
       },
       { onConflict: 'company_id,period_start,close_key,customer_code,job_key,kind' }
     );
-    if (markError) setError(`出した記録を保存できませんでした: ${markError.message}`);
+    if (markError) {
+      setError(`出した記録を保存できませんでした: ${markError.message}`);
+      return;
+    }
+    if (target.jobIds.length === 0) return;
+    const rows = target.jobIds.map((id) => ({
+      company_id: companyId,
+      dispatch_id: id,
+      period_start: period.start,
+      close_key: close,
+      customer_code: target.code,
+      job_key: target.jobKey,
+      locked_at: now,
+    }));
+    const { error: lockError } = await supabase.from('dispatch_invoice_locks').upsert(rows, { onConflict: 'company_id,dispatch_id' });
+    if (lockError) {
+      setError(invoiceLockMessage(lockError.message) || (/dispatch_invoice_locks|schema cache/i.test(lockError.message) ? CONFIRM_HINT : `ロックを保存できませんでした: ${lockError.message}`));
+      return;
+    }
+    setLockedIds((current) => new Set([...current, ...target.jobIds]));
+    if (bundleRest.current.length === 0) {
+      setNotice('請求書を出しました。この配車はロックしたので、直すときは「ロックを外す」を押してください。');
+    }
   }
 
   const issuedOn = (value?: string) => {
@@ -609,8 +680,255 @@ export default function BillingClient() {
     );
   }
 
-  async function printTemplate(group: Group, site?: SiteGroup) {
-    issueTarget.current = { code: group.code, jobKey: site ? siteJobKey(site) : '' };
+  type OutputUnit = { jobKey: string; label: string; jobIds: string[]; site?: SiteGroup; index: number };
+
+  function unitsOf(group: Group): OutputUnit[] {
+    if (bySite(group)) {
+      return group.sites.map((site, index) => ({
+        jobKey: siteJobKey(site),
+        label: site.jobCode ? `${site.jobCode} ${site.name}` : site.name,
+        jobIds: site.jobs.map((job) => job.id),
+        site,
+        index,
+      }));
+    }
+    return [{ jobKey: '', label: group.name, jobIds: group.jobs.map((job) => job.id), index: 0 }];
+  }
+
+  function countsOf(group: Group): InvoiceOutputCounts {
+    const units = unitsOf(group);
+    return {
+      unitCount: units.length,
+      confirmedCount: units.filter((unit) => confirmed[issueKey(group.code, unit.jobKey)]).length,
+      issuedCount: units.filter((unit) => isIssued(group.code, unit.jobKey)).length,
+    };
+  }
+
+  function nounOf(group: Group): '現場' | '工事' | '' {
+    if (isSumitomoCustomer(group.code)) return '工事';
+    if (isPerSiteTemplate(group.name, group.code)) return '現場';
+    return '';
+  }
+
+  function groupLocked(group: Group) {
+    return group.jobs.some((job) => lockedIds.has(job.id));
+  }
+
+  function unitLocked(unit: OutputUnit) {
+    return unit.jobIds.some((id) => lockedIds.has(id));
+  }
+
+  async function toggleConfirm(group: Group, unit: OutputUnit) {
+    if (!period || !companyId || unitLocked(unit)) return;
+    const key = issueKey(group.code, unit.jobKey);
+    const on = !confirmed[key];
+    setConfirmed((current) => {
+      const next = { ...current };
+      if (on) next[key] = new Date().toISOString();
+      else delete next[key];
+      return next;
+    });
+    if (on) {
+      const { error: confirmError } = await supabase.from('invoice_confirmations').upsert(
+        {
+          company_id: companyId,
+          period_start: period.start,
+          close_key: close,
+          customer_code: group.code,
+          job_key: unit.jobKey,
+          confirmed_at: new Date().toISOString(),
+        },
+        { onConflict: 'company_id,period_start,close_key,customer_code,job_key' }
+      );
+      if (confirmError) {
+        setConfirmed((current) => {
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+        setError(/invoice_confirmations|schema cache/i.test(confirmError.message) ? CONFIRM_HINT : confirmError.message);
+      }
+      return;
+    }
+    const { error: confirmError } = await supabase
+      .from('invoice_confirmations')
+      .delete()
+      .eq('company_id', companyId)
+      .eq('period_start', period.start)
+      .eq('close_key', close)
+      .eq('customer_code', group.code)
+      .eq('job_key', unit.jobKey);
+    if (confirmError) {
+      setError(/invoice_confirmations|schema cache/i.test(confirmError.message) ? CONFIRM_HINT : confirmError.message);
+    }
+  }
+
+  async function unlockGroup(group: Group) {
+    if (!period || !companyId) return;
+    if (!window.confirm('この得意先のロックを外します。直したあとは、もう一度確認OKを付けてから請求書を出してください。')) return;
+    const ids = group.jobs.map((job) => job.id);
+    const { error: lockError } = await supabase.from('dispatch_invoice_locks').delete().eq('company_id', companyId).in('dispatch_id', ids);
+    if (lockError) {
+      setError(/dispatch_invoice_locks|schema cache/i.test(lockError.message) ? CONFIRM_HINT : lockError.message);
+      return;
+    }
+    const { error: confirmError } = await supabase
+      .from('invoice_confirmations')
+      .delete()
+      .eq('company_id', companyId)
+      .eq('period_start', period.start)
+      .eq('close_key', close)
+      .eq('customer_code', group.code);
+    if (confirmError) {
+      setError(/invoice_confirmations|schema cache/i.test(confirmError.message) ? CONFIRM_HINT : confirmError.message);
+    }
+    setLockedIds((current) => {
+      const next = new Set(current);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+    setConfirmed((current) => {
+      const next = { ...current };
+      for (const unit of unitsOf(group)) delete next[issueKey(group.code, unit.jobKey)];
+      return next;
+    });
+    setNotice('ロックを外しました。直したあとは、確認OKを付けてから請求書を出してください。');
+  }
+
+  function rememberTarget(group: Group, unit: OutputUnit) {
+    issueTarget.current = { code: group.code, jobKey: unit.jobKey, jobIds: unit.jobIds };
+  }
+
+  function clearBundle() {
+    bundleRest.current = [];
+    setBundleNext(null);
+    setBundleLead('');
+  }
+
+  async function presentUnit(group: Group, unit: OutputUnit, kind: 'print' | 'mail', lead: string) {
+    rememberTarget(group, unit);
+    setBundleLead(lead);
+    if (isSumitomoCustomer(group.code) && unit.site) {
+      openSumitomo(group, unit.site, unit.index);
+      return;
+    }
+    if (invoiceTemplateFor(group.name, group.code)) {
+      if (kind === 'mail') await mailTemplate(group, unit.site, lead);
+      else await printTemplate(group, unit.site, lead);
+      return;
+    }
+    openInvoice(group);
+  }
+
+  function continueBundle(group: Group, kind: 'print' | 'mail') {
+    const step = bundleRest.current.shift();
+    if (!step) {
+      clearBundle();
+      return;
+    }
+    const unit = unitsOf(step.group)[step.unitIndex];
+    if (!unit) return;
+    const lead = step.total > 1 ? `${step.n}/${step.total}` : '';
+    setBundleNext(() => (bundleRest.current.length ? () => continueBundle(group, kind) : null));
+    void presentUnit(step.group, unit, kind, lead);
+  }
+
+  async function outputGroup(group: Group, kind: 'print' | 'mail') {
+    if (!invoiceReady(countsOf(group))) {
+      setDetail({ code: group.code, mode: bySite(group) ? 'site' : 'flat' });
+      setNotice('明細を見て、確認OKを付けてから請求書を出してください。');
+      return;
+    }
+    const units = unitsOf(group);
+    const pending = units.filter((unit) => !isIssued(group.code, unit.jobKey));
+    const chosen = pending.length ? pending : units;
+    const steps: BundleStep[] = chosen.map((unit, index) => ({
+      group,
+      unitIndex: units.indexOf(unit),
+      n: index + 1,
+      total: chosen.length,
+    }));
+    if (!steps[0]) return;
+    bundleRest.current = steps.slice(1);
+    setBundleNext(() => (bundleRest.current.length ? () => continueBundle(group, kind) : null));
+    const first = units[steps[0].unitIndex];
+    if (!first) return;
+    await presentUnit(group, first, kind, steps[0].total > 1 ? `1/${steps[0].total}` : '');
+  }
+
+  function confirmControl(group: Group, unit: OutputUnit) {
+    const on = Boolean(confirmed[issueKey(group.code, unit.jobKey)]);
+    const locked = unitLocked(unit);
+    return (
+      <label className={`mr-3 inline-flex h-8 items-center gap-2 rounded-lg border px-2 text-xs font-black ${on ? 'border-teal-700 bg-teal-50 text-teal-900' : 'border-amber-500 bg-amber-50 text-amber-950'}`}>
+        <input
+          type="checkbox"
+          className="h-4 w-4"
+          checked={on}
+          disabled={locked}
+          onChange={() => void toggleConfirm(group, unit)}
+        />
+        確認OK
+      </label>
+    );
+  }
+
+  function outputControls(group: Group, mail: boolean, place: 'list' | 'detail' = 'list') {
+    const counts = countsOf(group);
+    const ready = invoiceReady(counts);
+    return (
+      <>
+        {ready ? (
+          <button
+            type="button"
+            disabled={pdfMode !== null}
+            onClick={() => void outputGroup(group, 'print')}
+            className="h-9 rounded-lg bg-slate-900 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+          >
+            {pdfMode === 'print' ? '用紙を作成中' : invoiceOutputLabel(counts)}
+          </button>
+        ) : place === 'detail' ? (
+          <span className="inline-flex h-9 items-center rounded-lg bg-slate-200 px-3 text-sm font-extrabold text-slate-700">
+            {counts.unitCount > 1 ? `確認OKがあと${counts.unitCount - counts.confirmedCount}${nounOf(group)}` : '確認OKを付けると出せます'}
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setDetail({ code: group.code, mode: bySite(group) ? 'site' : 'flat' })}
+            className="h-9 rounded-lg bg-amber-400 px-3 text-sm font-extrabold text-slate-950"
+          >
+            {invoiceConfirmLabel(counts, nounOf(group))}
+          </button>
+        )}
+        {ready && mail && !bySite(group) && invoiceTemplateFor(group.name, group.code) ? (
+          <button
+            type="button"
+            disabled={pdfMode !== null}
+            onClick={() => void outputGroup(group, 'mail')}
+            className="h-9 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+          >
+            {pdfMode === 'mail' ? '作成しています' : 'Gmailで開く'}
+          </button>
+        ) : null}
+        {groupLocked(group) ? (
+          <button type="button" onClick={() => void unlockGroup(group)} className="h-9 rounded-lg border-2 border-slate-900 bg-white px-3 text-sm font-extrabold text-slate-900">
+            ロックを外す
+          </button>
+        ) : null}
+      </>
+    );
+  }
+
+  function unitFor(group: Group, site?: SiteGroup) {
+    const units = unitsOf(group);
+    if (!site) return units[0];
+    const key = siteJobKey(site);
+    return units.find((unit) => unit.jobKey === key) ?? units[0];
+  }
+
+  async function printTemplate(group: Group, site?: SiteGroup, lead = '') {
+    const unit = unitFor(group, site);
+    issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? '', jobIds: unit?.jobIds ?? [] };
     if (!period || pdfLock.current) return;
     pdfLock.current = true;
     setPdfMode('print');
@@ -622,7 +940,8 @@ export default function BillingClient() {
       const name = invoicePdfName(site?.name || siteLabelOf(group), month);
       const excel = await excelPdfOf(xlsx, name);
       if (excel.error) setError(excel.error);
-      setSheet({ layouts, excelPdf: excel.file, excelNote: excel.error, title: name.replace(/\.pdf$/, '') });
+      const title = `${lead ? `${lead}　` : ''}${name.replace(/\.pdf$/, '')}`;
+      setSheet({ layouts, excelPdf: excel.file, excelNote: excel.error, title });
     } catch (err) {
       setError(err instanceof Error ? err.message : '請求書を作れませんでした');
     } finally {
@@ -631,8 +950,9 @@ export default function BillingClient() {
     }
   }
 
-  async function mailTemplate(group: Group, site?: SiteGroup) {
-    issueTarget.current = { code: group.code, jobKey: site ? siteJobKey(site) : '' };
+  async function mailTemplate(group: Group, site?: SiteGroup, lead = '') {
+    const unit = unitFor(group, site);
+    issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? '', jobIds: unit?.jobIds ?? [] };
     if (!period || pdfLock.current) return;
     const popup = window.open('about:blank', '_blank');
     pdfLock.current = true;
@@ -658,7 +978,7 @@ export default function BillingClient() {
         layouts,
         excelPdf: excel.file,
         excelNote: excel.error,
-        title: mail.fileName.replace(/\.pdf$/, ''),
+        title: `${lead ? `${lead}　` : ''}${mail.fileName.replace(/\.pdf$/, '')}`,
         gmail: { href: gmail.toString(), popup },
       });
     } catch (err) {
@@ -671,7 +991,8 @@ export default function BillingClient() {
   }
 
   function openInvoice(group: Group) {
-    issueTarget.current = { code: group.code, jobKey: '' };
+    const unit = unitFor(group);
+    issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? '', jobIds: unit?.jobIds ?? [] };
     const party = customers.find((customer) => customer.code === group.code);
     const lines: InvoiceLine[] = group.jobs.flatMap((job) => {
       const parts = String(job.work_date || '').match(/^\d{4}-(\d{2})-(\d{2})/);
@@ -742,7 +1063,8 @@ export default function BillingClient() {
   }
 
   function openSumitomo(group: Group, site: SiteGroup, index: number) {
-    issueTarget.current = { code: group.code, jobKey: siteJobKey(site) };
+    const unit = unitFor(group, site);
+    issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? siteJobKey(site), jobIds: unit?.jobIds ?? site.jobs.map((job) => job.id) };
     const party = customers.find((customer) => customer.code === group.code);
     const month = (anchor || '').slice(0, 7).replace('-', '');
     const lines: SumitomoLine[] = site.jobs.flatMap((job) => {
@@ -794,6 +1116,7 @@ export default function BillingClient() {
 
   function jobRows(job: BillJob) {
     const hours = job.work_hours == null ? '—' : `${job.work_hours}`;
+    const locked = lockedIds.has(job.id);
     const back = `/billing?anchor=${anchor}&close=${close}&code=${encodeURIComponent(detail?.code ?? '')}&mode=${detail?.mode ?? 'flat'}`;
     const fix = `/?job=${encodeURIComponent(job.id)}&date=${job.work_date}&tab=sales&back=${encodeURIComponent(back)}`;
     return [
@@ -811,11 +1134,12 @@ export default function BillingClient() {
             defaultValue={job.base ?? ''}
             placeholder="未入力"
             aria-label="売上単価"
+            disabled={locked}
             onBlur={(event) => void saveUnitPrice(job, event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') event.currentTarget.blur();
             }}
-            className={`h-10 w-28 rounded-lg border px-2 text-right font-black ${job.base == null ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
+            className={`h-10 w-28 rounded-lg border px-2 text-right font-black disabled:bg-slate-100 ${job.base == null ? 'border-amber-400 bg-amber-50' : 'border-slate-300 bg-white'}`}
           />
         </td>
         <td className="px-3 py-3 font-bold">
@@ -824,14 +1148,20 @@ export default function BillingClient() {
         </td>
         <td className="px-3 py-3 text-right whitespace-nowrap font-black">{job.base == null ? '単価未入力' : money(job.base)}</td>
         <td className="sticky right-0 bg-white px-2 py-2 text-center shadow-[-6px_0_8px_-6px_rgba(0,0,0,0.25)]">
-          <a
-            href={fix}
-            title="訂正処理（配車の詳細・売上明細へ）"
-            className="inline-flex min-w-16 flex-col items-center rounded-xl border-2 border-teal-700 px-2 py-1 text-teal-800"
-          >
-            <Pencil className="h-5 w-5" />
-            <span className="text-[11px] font-black leading-tight">訂正処理</span>
-          </a>
+          {locked ? (
+            <span className="inline-flex min-w-16 flex-col items-center rounded-xl border-2 border-slate-400 px-2 py-1 text-slate-600" title="請求書を出したあとのため、ロックを外すまで変更できません">
+              <span className="text-[11px] font-black leading-tight">ロック中</span>
+            </span>
+          ) : (
+            <a
+              href={fix}
+              title="訂正処理（配車の詳細・売上明細へ）"
+              className="inline-flex min-w-16 flex-col items-center rounded-xl border-2 border-teal-700 px-2 py-1 text-teal-800"
+            >
+              <Pencil className="h-5 w-5" />
+              <span className="text-[11px] font-black leading-tight">訂正処理</span>
+            </a>
+          )}
         </td>
       </tr>,
       ...job.extraLines.map((line, index) => (
@@ -846,6 +1176,7 @@ export default function BillingClient() {
               inputMode="decimal"
               defaultValue={line.quantity}
               aria-label="付帯の数量"
+              disabled={locked}
               onBlur={(event) => {
                 const value = toNumber(event.target.value);
                 if (value != null) void saveExtraLine(job, index, { quantity: value });
@@ -864,6 +1195,7 @@ export default function BillingClient() {
               inputMode="numeric"
               defaultValue={line.unit_price}
               aria-label="付帯の単価"
+              disabled={locked}
               onBlur={(event) => {
                 const value = toNumber(event.target.value);
                 if (value != null) void saveExtraLine(job, index, { unit_price: value });
@@ -950,46 +1282,21 @@ export default function BillingClient() {
         {selected ? (
           <section className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100">
-              {isSumitomoCustomer(selected.code) ? (
-                <p className="text-xs font-bold text-slate-600">先頭の「この工事の請求書」から、工事コードごとに印刷します。</p>
-              ) : isPerSiteTemplate(selected.name, selected.code) ? (
-                <>
-                  <p className="text-xs font-bold text-slate-600">現場ごとの「この現場の請求書」から印刷します。</p>
-                  <a href="/api/invoices/helper" className="text-xs font-black text-slate-900 underline">
-                    Excel受付を入れる（このパソコンで一度だけ）
-                  </a>
-                </>
-              ) : invoiceTemplateFor(selected.name, selected.code) ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={pdfMode !== null}
-                    onClick={() => printTemplate(selected)}
-                    className="h-9 px-3 rounded-lg bg-slate-900 text-white text-sm font-extrabold disabled:opacity-60"
-                  >
-                    {pdfMode === 'print' ? '用紙を作成中' : '指定用紙を印刷'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pdfMode !== null}
-                    onClick={() => mailTemplate(selected)}
-                    className="h-9 px-3 rounded-lg bg-teal-700 text-white text-sm font-extrabold disabled:opacity-60"
-                  >
-                    {pdfMode === 'mail' ? '請求書を作成しています' : '請求書をGmailで開く'}
-                  </button>
-                  <a href="/api/invoices/helper" className="text-xs font-bold text-slate-600 underline">
-                    Excel受付を入れる（このパソコンで一度だけ）
-                  </a>
-                </>
+              {bySite(selected) ? (
+                <p className="text-xs font-bold text-slate-600">
+                  {isSumitomoCustomer(selected.code)
+                    ? '各工事の内容を見て確認OKを付けてください。全部付くと、まとめて出せます。'
+                    : '各現場の内容を見て確認OKを付けてください。全部付くと、まとめて出せます。'}
+                </p>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => openInvoice(selected)}
-                  className="h-9 px-3 rounded-lg bg-teal-700 text-white text-sm font-extrabold"
-                >
-                  請求書を印刷
-                </button>
+                confirmControl(selected, unitsOf(selected)[0])
               )}
+              {outputControls(selected, true, 'detail')}
+              {invoiceTemplateFor(selected.name, selected.code) ? (
+                <a href="/api/invoices/helper" className="text-xs font-black text-slate-900 underline">
+                  Excel受付を入れる（このパソコンで一度だけ）
+                </a>
+              ) : null}
               <button type="button" onClick={() => setDetail(null)} className="h-9 px-3 rounded-lg border border-slate-300 text-sm font-extrabold">
                 得意先一覧
               </button>
@@ -1021,36 +1328,48 @@ export default function BillingClient() {
                         <React.Fragment key={`${site.jobCode}:${site.name}:${index}`}>
                           <tr className="border-t-2 border-slate-300 bg-slate-100">
                             <td colSpan={8} className="px-3 py-2 font-black">
-                              {isSumitomoCustomer(selected.code) && (
-                                <button
-                                  type="button"
-                                  onClick={() => openSumitomo(selected, site, index)}
-                                  className="mr-3 h-8 rounded-lg bg-teal-700 px-3 text-xs font-extrabold text-white"
-                                >
-                                  この工事の請求書
-                                </button>
-                              )}
-                              {isPerSiteTemplate(selected.name, selected.code) && (
-                                <>
+                              {bySite(selected) ? confirmControl(selected, unitFor(selected, site)) : null}
+                              {invoiceReady(countsOf(selected)) && isIssued(selected.code, siteJobKey(site)) ? (
+                                isSumitomoCustomer(selected.code) ? (
                                   <button
                                     type="button"
-                                    disabled={pdfMode !== null}
-                                    onClick={() => printTemplate(selected, site)}
-                                    className="mr-2 h-8 rounded-lg bg-slate-900 px-3 text-xs font-extrabold text-white disabled:opacity-60"
+                                    onClick={() => {
+                                      clearBundle();
+                                      openSumitomo(selected, site, index);
+                                    }}
+                                    className="mr-3 h-8 rounded-lg border-2 border-teal-700 bg-white px-3 text-xs font-extrabold text-teal-800"
                                   >
-                                    この現場の請求書
+                                    再度出す
                                   </button>
-                                  <button
-                                    type="button"
-                                    disabled={pdfMode !== null}
-                                    onClick={() => mailTemplate(selected, site)}
-                                    className="mr-3 h-8 rounded-lg bg-teal-700 px-3 text-xs font-extrabold text-white disabled:opacity-60"
-                                  >
-                                    Gmail
-                                  </button>
-                                </>
-                              )}
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={pdfMode !== null}
+                                      onClick={() => {
+                                        clearBundle();
+                                        void printTemplate(selected, site);
+                                      }}
+                                      className="mr-2 h-8 rounded-lg border-2 border-slate-900 bg-white px-3 text-xs font-extrabold text-slate-900 disabled:opacity-60"
+                                    >
+                                      再度出す
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={pdfMode !== null}
+                                      onClick={() => {
+                                        clearBundle();
+                                        void mailTemplate(selected, site);
+                                      }}
+                                      className="mr-3 h-8 rounded-lg bg-teal-700 px-3 text-xs font-extrabold text-white disabled:opacity-60"
+                                    >
+                                      Gmail
+                                    </button>
+                                  </>
+                                )
+                              ) : null}
                               {siteHeading(site)}
+                              {bySite(selected) ? <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span> : null}
                             </td>
                             <td className="px-3 py-2 text-right whitespace-nowrap font-black">小計 {money(site.amount)}</td>
                             <td className="sticky right-0 bg-slate-100" />
@@ -1123,34 +1442,7 @@ export default function BillingClient() {
                         現場別請求明細
                       </button>
                     )}
-                    {!bySite(group) && invoiceTemplateFor(group.name, group.code) ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={pdfMode !== null}
-                          onClick={() => printTemplate(group)}
-                          className="h-9 rounded-lg bg-slate-900 px-3 text-sm font-extrabold text-white disabled:opacity-60"
-                        >
-                          {pdfMode === 'print' ? '用紙を作成中' : '指定用紙を印刷'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={pdfMode !== null}
-                          onClick={() => mailTemplate(group)}
-                          className="h-9 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
-                        >
-                          {pdfMode === 'mail' ? '作成しています' : 'Gmailで開く'}
-                        </button>
-                      </>
-                    ) : !bySite(group) ? (
-                      <button
-                        type="button"
-                        onClick={() => openInvoice(group)}
-                        className="h-9 rounded-lg bg-teal-700 px-4 text-sm font-extrabold text-white"
-                      >
-                        請求書
-                      </button>
-                    ) : null}
+                    {outputControls(group, true)}
                   </div>
                 </div>
                 {isPerSiteTemplate(group.name, group.code) && (
@@ -1167,22 +1459,35 @@ export default function BillingClient() {
                           ) : (
                             <span className="hidden w-44 shrink-0 sm:block" />
                           )}
-                          <button
-                            type="button"
-                            disabled={pdfMode !== null}
-                            onClick={() => printTemplate(group, site)}
-                            className={`h-9 shrink-0 rounded-lg px-3 text-sm font-extrabold disabled:opacity-60 ${done ? 'border-2 border-slate-900 bg-white text-slate-900' : 'bg-slate-900 text-white'}`}
-                          >
-                            {done ? '再度出す' : '請求書'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={pdfMode !== null}
-                            onClick={() => mailTemplate(group, site)}
-                            className="h-9 shrink-0 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
-                          >
-                            Gmail
-                          </button>
+                          <span className={`shrink-0 text-xs font-black ${confirmed[issueKey(group.code, siteJobKey(site))] ? 'text-teal-800' : 'text-amber-800'}`}>
+                            {confirmed[issueKey(group.code, siteJobKey(site))] ? '確認OK' : '未確認'}
+                          </span>
+                          {invoiceReady(countsOf(group)) && done ? (
+                            <button
+                              type="button"
+                              disabled={pdfMode !== null}
+                              onClick={() => {
+                                clearBundle();
+                                void printTemplate(group, site);
+                              }}
+                              className="h-9 shrink-0 rounded-lg border-2 border-slate-900 bg-white px-3 text-sm font-extrabold text-slate-900 disabled:opacity-60"
+                            >
+                              再度出す
+                            </button>
+                          ) : null}
+                          {invoiceReady(countsOf(group)) ? (
+                            <button
+                              type="button"
+                              disabled={pdfMode !== null}
+                              onClick={() => {
+                                clearBundle();
+                                void mailTemplate(group, site);
+                              }}
+                              className="h-9 shrink-0 rounded-lg bg-teal-700 px-3 text-sm font-extrabold text-white disabled:opacity-60"
+                            >
+                              Gmail
+                            </button>
+                          ) : null}
                         </li>
                       );
                     })}
@@ -1207,13 +1512,21 @@ export default function BillingClient() {
                           ) : (
                             <span className="hidden w-44 shrink-0 sm:block" />
                           )}
-                          <button
-                            type="button"
-                            onClick={() => openSumitomo(group, site, index)}
-                            className={`ml-auto h-9 w-24 shrink-0 rounded-lg text-sm font-extrabold sm:ml-0 ${done ? 'border-2 border-teal-700 bg-white text-teal-800' : 'bg-teal-700 text-white'}`}
-                          >
-                            {done ? '再度出す' : '請求書'}
-                          </button>
+                          <span className={`shrink-0 text-xs font-black ${confirmed[issueKey(group.code, siteJobKey(site))] ? 'text-teal-800' : 'text-amber-800'}`}>
+                            {confirmed[issueKey(group.code, siteJobKey(site))] ? '確認OK' : '未確認'}
+                          </span>
+                          {invoiceReady(countsOf(group)) && done ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                clearBundle();
+                                openSumitomo(group, site, index);
+                              }}
+                              className="ml-auto h-9 w-24 shrink-0 rounded-lg border-2 border-teal-700 bg-white text-sm font-extrabold text-teal-800 sm:ml-0"
+                            >
+                              再度出す
+                            </button>
+                          ) : null}
                         </li>
                       );
                     })}
@@ -1236,9 +1549,16 @@ export default function BillingClient() {
           excelNote={sheet.excelNote}
           title={sheet.title}
           gmail={sheet.gmail}
-          onClose={() => setSheet(null)}
+          onClose={() => {
+            setSheet(null);
+            if (bundleRest.current.length) {
+              clearBundle();
+              setNotice('続きの請求書は、もう一度「まとめて請求書を出す」から出せます。');
+            }
+          }}
           onPrint={() => void markIssued('print')}
           onMail={() => void markIssued('mail')}
+          onNext={bundleNext ?? undefined}
         />
       )}
       {invoice && (
@@ -1246,9 +1566,17 @@ export default function BillingClient() {
           customer={{ name: invoice.name, postal: invoice.postal, address: invoice.address, closeDate: invoice.closeDate }}
           lines={invoice.lines}
           sumitomo={invoice.sumitomo}
-          onClose={() => setInvoice(null)}
+          progress={bundleLead}
+          onClose={() => {
+            setInvoice(null);
+            if (bundleRest.current.length) {
+              clearBundle();
+              setNotice('続きの請求書は、もう一度「まとめて請求書を出す」から出せます。');
+            }
+          }}
           onPrint={() => void markIssued('print')}
           onShare={() => void markIssued('mail')}
+          onNext={bundleNext ?? undefined}
         />
       )}
     </div>

@@ -30,6 +30,7 @@ import EarthLink from '@/components/earth-link';
 import WhiteMapDialog from '@/components/white-map';
 import NearbyPartners, { type CallNumber, type NearbyPartner } from '@/components/nearby-partners';
 import { supabase, getDefaultCompanyId } from '@/lib/supabase';
+import { INVOICE_LOCK_MESSAGE, invoiceLockMessage } from '@/lib/invoice-lock';
 import { sameCode, sameParty, partyKey } from '@/lib/party-name';
 import { latestPurchaseAmount } from '@/lib/purchase-price';
 import { latestUnitPrice, standardModelPrice, sumExtraAmounts } from '@/lib/sales-price';
@@ -209,6 +210,11 @@ export default function CraneProApp() {
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [dispatches, setDispatches] = useState<DispatchRecord[]>([]);
   const dispatchesRef = useRef(dispatches);
+  const [lockedIds, setLockedIds] = useState<Set<string>>(new Set());
+  const lockedIdsRef = useRef(lockedIds);
+  useEffect(() => {
+    lockedIdsRef.current = lockedIds;
+  }, [lockedIds]);
   useEffect(() => {
     dispatchesRef.current = dispatches;
   }, [dispatches]);
@@ -347,6 +353,29 @@ export default function CraneProApp() {
     fetchDispatches();
   }, [fetchDispatches]);
 
+  useEffect(() => {
+    if (!companyId || dispatches.length === 0) {
+      setLockedIds(new Set());
+      return;
+    }
+    let cancelled = false;
+    void supabase
+      .from('dispatch_invoice_locks')
+      .select('dispatch_id')
+      .eq('company_id', companyId)
+      .in(
+        'dispatch_id',
+        dispatches.map((row) => row.id)
+      )
+      .then(({ data, error }) => {
+        if (cancelled || error) return;
+        setLockedIds(new Set((data ?? []).map((row) => String(row.dispatch_id))));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, dispatches]);
+
   const boardMonth = boardDate.slice(0, 7);
   useEffect(() => {
     if (!companyId || !/^\d{4}-\d{2}$/.test(boardMonth)) return;
@@ -455,6 +484,7 @@ export default function CraneProApp() {
       .select('customer_code, customer_name, requested_model, shift_type, unit_price, total_sales_amount')
       .eq('id', id)
       .single();
+    if (lockedIdsRef.current.has(id)) return;
     if (readError || !fresh) return;
     if ((fresh.customer_code || '') !== guard.code || (fresh.customer_name || '') !== guard.name) return;
     if ((fresh.requested_model || '') !== guard.model || (fresh.shift_type || '') !== guard.shift) return;
@@ -531,6 +561,10 @@ export default function CraneProApp() {
   };
 
   const handleUpdateField = async (id: string, patch: Partial<DispatchRecord>) => {
+    if (lockedIdsRef.current.has(id)) {
+      showToast(INVOICE_LOCK_MESSAGE);
+      return;
+    }
     const previous = dispatchesRef.current.find((item) => item.id === id);
     // 画面状態を即座に反映
     const nextPatch = { ...patch };
@@ -560,13 +594,14 @@ export default function CraneProApp() {
     const { error } = await supabase.from('dispatches').update(nextPatch).eq('id', id);
     if (error) {
       showToast(
-        /is_day_off/i.test(error.message)
-          ? '休みを保存するには、Supabaseで supabase/dispatch_day_off.sql を実行してください'
-          : /client_job_code/i.test(error.message)
-          ? '工事コードを保存するには、Supabaseで supabase/dispatch_client_job_code.sql を実行してください'
-          : /supplier_contact/i.test(error.message)
-            ? '庸車の担当者を保存するには、Supabaseで supabase/dispatch_supplier_contact.sql を実行してください'
-            : '保存エラー: ' + error.message
+        invoiceLockMessage(error.message) ||
+          (/is_day_off/i.test(error.message)
+            ? '休みを保存するには、Supabaseで supabase/dispatch_day_off.sql を実行してください'
+            : /client_job_code/i.test(error.message)
+              ? '工事コードを保存するには、Supabaseで supabase/dispatch_client_job_code.sql を実行してください'
+              : /supplier_contact/i.test(error.message)
+                ? '庸車の担当者を保存するには、Supabaseで supabase/dispatch_supplier_contact.sql を実行してください'
+                : '保存エラー: ' + error.message)
       );
       return;
     }
@@ -583,6 +618,10 @@ export default function CraneProApp() {
 
   // 行の削除
   const handleDeleteRow = async (id: string) => {
+    if (lockedIdsRef.current.has(id)) {
+      showToast(INVOICE_LOCK_MESSAGE);
+      return;
+    }
     if (!window.confirm('この配車行を削除しますか？')) return;
     const { error } = await supabase.from('dispatches').delete().eq('id', id);
     if (error) {
@@ -824,6 +863,10 @@ export default function CraneProApp() {
   // 詳細モーダルの保存
   const saveJobModal = async () => {
     if (!selectedJob || !companyId) return;
+    if (lockedIdsRef.current.has(selectedJob.id)) {
+      showToast(INVOICE_LOCK_MESSAGE);
+      return;
+    }
     if (!selectedJob.is_cancelled && !selectedJob.is_day_off) {
       const original = dispatchesRef.current.find((item) => item.id === selectedJob.id);
       const { data: sameDay } = await supabase
@@ -986,7 +1029,7 @@ export default function CraneProApp() {
 
     setSavingJob(false);
     if (error) {
-      showToast('保存エラー: ' + error.message);
+      showToast(invoiceLockMessage(error.message) || '保存エラー: ' + error.message);
     } else if (purchaseError) {
       showToast(purchaseError);
       fetchDispatches();
@@ -1213,7 +1256,7 @@ export default function CraneProApp() {
   // 仕入金額は「庸車先 × 機種」ごとに、いちばん新しい入力値を使う
   const rememberPurchase = (row: DispatchRecord, supplierCode: string, supplierName: string) => {
     const model = String(row.requested_model || '').trim();
-    if (!companyId || !supplierName.trim() || !model || row.purchase_amount != null) return;
+    if (!companyId || !supplierName.trim() || !model || row.purchase_amount != null || lockedIdsRef.current.has(row.id)) return;
     void (async () => {
       const amount = await latestPurchaseAmount(companyId, supplierCode, supplierName, model, row.id);
       if (amount == null) return;
@@ -1703,6 +1746,9 @@ export default function CraneProApp() {
                             <span className="text-xs font-bold text-slate-400 w-4 text-center">
                               {idx + 1}
                             </span>
+                            {lockedIds.has(row.id) ? (
+                              <span className="rounded bg-slate-800 px-1 py-0.5 text-[10px] font-black text-white">ロック</span>
+                            ) : null}
                             <button
                               onClick={() => openJobModal(row)}
                               className="px-2 py-1.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-bold text-xs hover:bg-teal-100"
@@ -2409,6 +2455,9 @@ export default function CraneProApp() {
                   {formatJapaneseMonthDay(selectedJob.work_date)}（{getWeekday(selectedJob.work_date)}）{' '}
                   {getRokuyo(selectedJob.work_date)}
                 </div>
+                {lockedIds.has(selectedJob.id) ? (
+                  <p className="mt-2 max-w-xl rounded-lg bg-amber-100 px-3 py-2 text-sm font-black text-amber-950">{INVOICE_LOCK_MESSAGE}</p>
+                ) : null}
               </div>
               <button
                 onClick={() => setSelectedJob(null)}
@@ -2818,7 +2867,7 @@ export default function CraneProApp() {
                             if (name && selectedJob.purchase_amount == null && companyId) {
                               const model = selectedJob.requested_model || '';
                               void latestPurchaseAmount(companyId, hit?.code || '', name, model, selectedJob.id).then(async (amount) => {
-                                if (amount == null) return;
+                                if (amount == null || lockedIdsRef.current.has(selectedJob.id)) return;
                                 const saved = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', selectedJob.id).eq('company_id', companyId);
                                 if (saved.error) return;
                                 setSelectedJob((current) =>
@@ -3015,7 +3064,7 @@ export default function CraneProApp() {
               </button>
               <button
                 onClick={saveJobModal}
-                disabled={savingJob}
+                disabled={savingJob || lockedIds.has(selectedJob.id)}
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-teal-700 text-white font-bold text-sm hover:bg-teal-800 disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />

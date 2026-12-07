@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { findPurchaseAmount, purchaseHistory } from '@/lib/purchase-price';
+import { invoiceLockMessage } from '@/lib/invoice-lock';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
 
 type Job = {
@@ -151,7 +152,7 @@ export default function PayablesClient() {
         .order('work_date', { ascending: true });
       if (cancelled) return;
       if (res.error) {
-        setError(/purchase_amount/i.test(res.error.message) ? AMOUNT_HINT : res.error.message);
+        setError(invoiceLockMessage(res.error.message) || (/purchase_amount/i.test(res.error.message) ? AMOUNT_HINT : res.error.message));
         setRows([]);
         setChecks({});
         setLoading(false);
@@ -433,7 +434,7 @@ export default function PayablesClient() {
     if (savedAmounts.current.get(row.id) === amount) return;
     const res = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', row.id).eq('company_id', companyId);
     if (res.error) {
-      setError(/purchase_amount/i.test(res.error.message) ? AMOUNT_HINT : res.error.message);
+      setError(invoiceLockMessage(res.error.message) || (/purchase_amount/i.test(res.error.message) ? AMOUNT_HINT : res.error.message));
       const previous = savedAmounts.current.get(row.id) ?? null;
       const reverted = rowsRef.current.map((item) => (item.id === row.id ? { ...item, purchase_amount: previous } : item));
       rowsRef.current = reverted;

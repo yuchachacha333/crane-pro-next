@@ -52,6 +52,7 @@ export default function TemplateInvoice({
   onClose,
   onPrint,
   onMail,
+  onNext,
 }: {
   layouts: SheetLayout[];
   title: string;
@@ -66,8 +67,11 @@ export default function TemplateInvoice({
   onPrint?: () => void;
   /** Gmailを開いたときに呼ぶ（送付済みの記録用） */
   onMail?: () => void;
+  /** 複数現場を続けて出すとき、印刷のあとに次へ進む */
+  onNext?: () => void;
 }) {
   const [made, setMade] = useState<File | null>(null);
+  const [printed, setPrinted] = useState(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -118,7 +122,12 @@ export default function TemplateInvoice({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layouts, excelPdf]);
 
+  useEffect(() => {
+    setPrinted(false);
+  }, [title]);
+
   function print() {
+    setPrinted(true);
     onPrint?.();
     if (excelUrl) {
       const win = frameRef.current?.contentWindow;
@@ -156,6 +165,11 @@ export default function TemplateInvoice({
           <button type="button" onClick={print} className="h-10 px-4 rounded-lg bg-white font-extrabold text-slate-800">
             印刷
           </button>
+          {onNext && printed ? (
+            <button type="button" onClick={onNext} className="h-10 px-4 rounded-lg bg-amber-400 font-extrabold text-slate-950">
+              次の現場へ
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={!file}
@@ -170,6 +184,9 @@ export default function TemplateInvoice({
         </div>
       </div>
       <div className="px-2 pb-3 pt-2">
+        {onNext && !printed ? (
+          <p className="mb-2 text-center text-sm font-bold text-slate-900">印刷を押すと、この請求書を確定して次の現場へ進めます。</p>
+        ) : null}
         {message && <p className="mb-2 text-center text-sm font-bold text-teal-900">{message}</p>}
         {error && <p className="mb-2 text-center text-sm font-bold text-rose-700">{error}</p>}
         {!excelPdf && (

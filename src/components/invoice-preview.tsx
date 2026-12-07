@@ -19,6 +19,8 @@ export default function InvoicePreview({
   onClose,
   onPrint,
   onShare,
+  progress,
+  onNext,
 }: {
   customer: InvoiceCustomer;
   lines: InvoiceLine[];
@@ -28,11 +30,16 @@ export default function InvoicePreview({
   onPrint?: () => void;
   /** 共有を押したときに呼ぶ（送付済みの記録用） */
   onShare?: () => void;
+  /** 複数現場を続けて出すときの「1/4」 */
+  progress?: string;
+  /** 印刷のあとに次の現場へ進む */
+  onNext?: () => void;
 }) {
   const [layout, setLayout] = useState<SheetLayout | null>(null);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [shareFile, setShareFile] = useState<File | null>(null);
+  const [printed, setPrinted] = useState(false);
 
   const requestKey = JSON.stringify({ customer, lines, sumitomo });
 
@@ -92,17 +99,22 @@ export default function InvoicePreview({
     };
   }, [layout]);
 
+  useEffect(() => {
+    setPrinted(false);
+  }, [progress, sumitomo?.quoteNo, customer.name]);
+
   return (
     <div className="fixed inset-0 z-[60] overflow-auto bg-slate-300">
       <div className="no-print sticky top-0 z-10 flex items-center justify-between gap-3 bg-slate-900 px-4 py-3 text-white">
         <div className="min-w-0 flex-1 truncate text-sm font-extrabold sm:text-base">
-          請求書　{customer.name}
+          {progress ? `${progress}　` : ''}請求書　{customer.name}
           {sumitomo ? `　No. ${sumitomo.quoteNo}` : ''}
         </div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => {
+              setPrinted(true);
               onPrint?.();
               printSheetPages(shareFile, '請求書');
             }}
@@ -110,6 +122,11 @@ export default function InvoicePreview({
           >
             印刷
           </button>
+          {onNext && printed ? (
+            <button type="button" onClick={onNext} className="h-10 shrink-0 whitespace-nowrap px-3 sm:px-4 rounded-lg bg-amber-400 font-extrabold text-slate-950">
+              次の現場へ
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => {
@@ -126,6 +143,9 @@ export default function InvoicePreview({
         </div>
       </div>
       <div className="px-4 py-6">
+        {onNext && !printed ? (
+          <p className="mb-3 text-center text-sm font-bold text-slate-900">印刷を押すと、この請求書を確定して次の現場へ進めます。</p>
+        ) : null}
         {note && <p className="mb-3 text-center text-sm font-bold text-amber-800">{note}</p>}
         {error && <p className="text-center font-bold text-rose-700">{error}</p>}
         {!layout && !error && <p className="text-center font-bold text-slate-700">請求書のひな形を読み込んでいます。</p>}
