@@ -33,10 +33,18 @@ function mailAddress(value: string) {
   return /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(text) ? text : '';
 }
 
+/** 渡部様・渡部 さま を、担当者マスタの「渡部」と突き合わせる */
+function personKey(value: string) {
+  return value
+    .normalize('NFKC')
+    .replace(/[\s　]+/g, '')
+    .replace(/(様|さま|サマ)$/u, '');
+}
+
 function staffNameOf(jobs: JobRow[], fallback: string) {
   const counts = new Map<string, { n: number; date: string }>();
   for (const job of jobs) {
-    const name = String(job.contact_name || '').replace(/様$/, '').trim();
+    const name = personKey(String(job.contact_name || ''));
     if (!name) continue;
     const current = counts.get(name) ?? { n: 0, date: '' };
     current.n += 1;
@@ -44,7 +52,7 @@ function staffNameOf(jobs: JobRow[], fallback: string) {
     counts.set(name, current);
   }
   const picked = [...counts.entries()].sort((a, b) => b[1].n - a[1].n || b[1].date.localeCompare(a[1].date))[0]?.[0];
-  return picked || fallback.replace(/様$/, '').trim();
+  return picked || personKey(fallback);
 }
 
 function siteLabel(name: string | null | undefined) {
@@ -243,9 +251,9 @@ export async function loadInvoiceDraft(
     .select('name, email, customer_code')
     .eq('company_id', companyId);
   if (!contactRes.error) {
-    const wanted = staffName.replace(/様$/, '').trim();
+    const wanted = personKey(staffName);
     const people = (contactRes.data ?? []) as { name?: string | null; email?: string | null; customer_code?: string | null }[];
-    const namedPeople = people.filter((person) => String(person.name || '').replace(/様$/, '').trim() === wanted);
+    const namedPeople = people.filter((person) => personKey(String(person.name || '')) === wanted);
     const forCustomer = namedPeople.filter((person) => sameCode(String(person.customer_code || ''), code));
     const picked = [...forCustomer, ...namedPeople].map((person) => mailAddress(String(person.email || ''))).find(Boolean);
     staffEmail = picked || '';

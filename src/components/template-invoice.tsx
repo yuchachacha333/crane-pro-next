@@ -61,7 +61,7 @@ export default function TemplateInvoice({
   /** Excel受付はあるが、そのパソコンで Excel を開けなかったときの説明 */
   excelNote?: string;
   /** 指定があるときは、PDFを保存してからGmailを開く */
-  gmail?: { href: string; popup: Window | null };
+  gmail?: { href: string; popup: Window | null; to?: string };
   onClose: () => void;
   /** 印刷を押したときに呼ぶ（印刷済みの記録用） */
   onPrint?: () => void;
@@ -89,7 +89,12 @@ export default function TemplateInvoice({
         saveFile(pdf);
         if (gmail.popup && !gmail.popup.closed) gmail.popup.location.href = gmail.href;
         onMail?.();
-        setMessage('PDFを保存しました。Gmailで、保存した「' + pdf.name + '」を添付してから送信してください。');
+        const to = gmail.to?.trim();
+        setMessage(
+          to
+            ? `PDFを保存しました。宛先は担当者の ${to} です。Gmailで、保存した「${pdf.name}」を添付してから送信してください。`
+            : `PDFを保存しました。この担当者のメールアドレスは未登録です。Gmailの宛先を入れて、保存した「${pdf.name}」を添付してから送信してください。`
+        );
       }
     };
     if (excelPdf) {
@@ -159,7 +164,7 @@ export default function TemplateInvoice({
               rel="noopener noreferrer"
               className="h-10 px-4 inline-flex items-center rounded-lg bg-teal-500 font-extrabold text-slate-950"
             >
-              Gmailを開く
+              {gmail.to?.trim() ? `Gmail（${gmail.to.trim()}）` : 'Gmailを開く'}
             </a>
           )}
           <button type="button" onClick={print} className="h-10 px-4 rounded-lg bg-white font-extrabold text-slate-800">

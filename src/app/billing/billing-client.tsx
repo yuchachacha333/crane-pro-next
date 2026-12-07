@@ -7,6 +7,7 @@ import InvoicePreview from '@/components/invoice-preview';
 import TemplateInvoice from '@/components/template-invoice';
 import { billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
+import { gmailComposeUrl } from '@/lib/gmail-compose';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
 import { isSumitomoCustomer, type InvoiceLine, type SumitomoLine } from '@/lib/invoice-sheet';
 import { invoiceConfirmLabel, invoiceLockMessage, invoiceOutputLabel, invoiceReady, type InvoiceOutputCounts } from '@/lib/invoice-lock';
@@ -163,7 +164,7 @@ export default function BillingClient() {
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [pdfMode, setPdfMode] = useState<'print' | 'mail' | null>(null);
-  const [sheet, setSheet] = useState<{ layouts: SheetLayout[]; title: string; excelPdf?: File | null; excelNote?: string; gmail?: { href: string; popup: Window | null } } | null>(null);
+  const [sheet, setSheet] = useState<{ layouts: SheetLayout[]; title: string; excelPdf?: File | null; excelNote?: string; gmail?: { href: string; popup: Window | null; to: string } } | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const pdfLock = useRef(false);
@@ -1135,13 +1136,7 @@ export default function BillingClient() {
       const templateId = invoiceTemplateFor(group.name, group.code)?.id;
       const place = site?.name || siteLabelOf(group);
       const mail = templateId === 'toei' ? toeiMail(staff, place, month, group.name) : satsumaMail(staff, place, month);
-      const gmail = new URL('https://mail.google.com/mail/');
-      gmail.searchParams.set('view', 'cm');
-      gmail.searchParams.set('fs', '1');
-      gmail.searchParams.set('tf', '1');
-      if (email) gmail.searchParams.set('to', email);
-      gmail.searchParams.set('su', mail.subject);
-      gmail.searchParams.set('body', mail.body);
+      const gmailHref = gmailComposeUrl({ to: email, subject: mail.subject, body: mail.body });
       const excel = await excelPdfOf(xlsx, mail.fileName);
       if (excel.error) setError(excel.error);
       setSheet({
@@ -1149,7 +1144,7 @@ export default function BillingClient() {
         excelPdf: excel.file,
         excelNote: excel.error,
         title: `${lead ? `${lead}　` : ''}${mail.fileName.replace(/\.pdf$/, '')}`,
-        gmail: { href: gmail.toString(), popup },
+        gmail: { href: gmailHref, popup, to: email || '' },
       });
     } catch (err) {
       popup?.close();
