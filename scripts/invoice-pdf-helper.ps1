@@ -103,51 +103,105 @@ public static class CraneExcel {
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, byte[] riid, [MarshalAs(UnmanagedType.IUnknown)] ref object ppvObject);
+  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, ref Guid riid, out IntPtr ppvObject);
+  [DllImport("oleaut32.dll")] static extern int GetActiveObject(ref Guid rclsid, IntPtr reserved, out IntPtr ppunk);
+  static EnumProc keepAlive;
+  static uint wantPid;
+  static IntPtr foundHwnd;
+  static bool OnWindow(IntPtr hWnd, IntPtr lParam) {
+    uint owner;
+    GetWindowThreadProcessId(hWnd, out owner);
+    if (owner != wantPid) return true;
+    var name = new StringBuilder(64);
+    GetClassName(hWnd, name, name.Capacity);
+    if (string.Equals(name.ToString(), "XLMAIN", StringComparison.OrdinalIgnoreCase)) {
+      foundHwnd = hWnd;
+      return false;
+    }
+    return true;
+  }
+  static object AsApp(object obj) {
+    if (obj == null) return null;
+    try {
+      object app = obj.GetType().InvokeMember("Application", System.Reflection.BindingFlags.GetProperty | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance, null, obj, null);
+      if (app != null) return app;
+    } catch {}
+    return obj;
+  }
+  static object FromUnknown(IntPtr unk) {
+    if (unk == IntPtr.Zero) return null;
+    try { return AsApp(Marshal.GetObjectForIUnknown(unk)); }
+    finally { Marshal.Release(unk); }
+  }
   public static IntPtr FindMain(uint pid) {
-    IntPtr found = IntPtr.Zero;
-    EnumWindows((h, l) => {
-      uint owner;
-      GetWindowThreadProcessId(h, out owner);
-      if (owner != pid) return true;
-      var name = new StringBuilder(64);
-      GetClassName(h, name, name.Capacity);
-      if (name.ToString() == "XLMAIN") { found = h; return false; }
-      return true;
-    }, IntPtr.Zero);
-    return found;
+    foundHwnd = IntPtr.Zero;
+    wantPid = pid;
+    keepAlive = OnWindow;
+    EnumWindows(keepAlive, IntPtr.Zero);
+    return foundHwnd;
   }
   public static object TryFromWindow(IntPtr hwnd) {
     if (hwnd == IntPtr.Zero) return null;
-    var iid = new Guid("00020400-0000-0000-C000-000000000046").ToByteArray();
-    object obj = null;
-    int hr = AccessibleObjectFromWindow(hwnd, 0xFFFFFFF0, iid, ref obj);
-    if (hr < 0 || obj == null) return null;
-    return obj;
+    Guid iid = new Guid("00020400-0000-0000-C000-000000000046");
+    IntPtr unk = IntPtr.Zero;
+    int hr = AccessibleObjectFromWindow(hwnd, 0xFFFFFFF0, ref iid, out unk);
+    if (hr < 0 || unk == IntPtr.Zero) return null;
+    return FromUnknown(unk);
+  }
+  public static object TryActiveExcel() {
+    Guid clsid = new Guid("00024500-0000-0000-C000-000000000046");
+    IntPtr unk = IntPtr.Zero;
+    int hr = GetActiveObject(ref clsid, IntPtr.Zero, out unk);
+    if (hr < 0 || unk == IntPtr.Zero) return null;
+    return FromUnknown(unk);
   }
 }
 '@
   }
   $before = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x' -PassThru -WindowStyle Minimized
+  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x', '/e' -PassThru -WindowStyle Minimized
   $script:CraneExcelPid = $proc.Id
   $excel = $null
-  $deadline = (Get-Date).AddSeconds(20)
+  $deadline = (Get-Date).AddSeconds(25)
   while ((Get-Date) -lt $deadline -and -not $excel) {
-    Start-Sleep -Milliseconds 400
-    $pidToUse = $proc.Id
-    if ($proc.HasExited) {
-      $born = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
-      if ($born.Count -eq 0) { break }
-      $pidToUse = $born[-1].Id
-      $script:CraneExcelPid = $pidToUse
+    Start-Sleep -Milliseconds 500
+    $ids = New-Object System.Collections.Generic.List[int]
+    try {
+      if (-not $proc.HasExited) { $ids.Add([int]$proc.Id) }
+    } catch {}
+    $ours = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
+    foreach ($item in $ours) {
+      if (-not $ids.Contains([int]$item.Id)) { $ids.Add([int]$item.Id) }
     }
-    $hwnd = [CraneExcel]::FindMain([uint32]$pidToUse)
-    if ($hwnd -eq [IntPtr]::Zero) { continue }
-    $excel = [CraneExcel]::TryFromWindow($hwnd)
+    foreach ($candidate in $ids) {
+      $hwnd = [CraneExcel]::FindMain([uint32]$candidate)
+      if ($hwnd -eq [IntPtr]::Zero) { continue }
+      $excel = [CraneExcel]::TryFromWindow($hwnd)
+      if ($excel) {
+        $script:CraneExcelPid = $candidate
+        break
+      }
+    }
+    # ほかの Excel が動いていないときだけ、起動した側を実行中の Excel として受け取る。
+    if (-not $excel -and $before.Count -eq 0 -and $ours.Count -eq 1) {
+      $excel = [CraneExcel]::TryActiveExcel()
+      if ($excel) { $script:CraneExcelPid = $ours[0].Id }
+    }
   }
   if (-not $excel -and $before.Count -eq 0) {
+    foreach ($item in @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })) {
+      Stop-Process -Id $item.Id -Force -ErrorAction SilentlyContinue
+    }
+    try {
+      if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    } catch {}
+    $script:CraneExcelPid = $null
+    Start-Sleep -Milliseconds 800
     try { $excel = New-Object -ComObject Excel.Application } catch {}
+    if ($excel) {
+      $born = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
+      if ($born.Count -ge 1) { $script:CraneExcelPid = $born[-1].Id }
+    }
   }
   if (-not $excel) {
     if ($script:CraneExcelPid) { Stop-Process -Id $script:CraneExcelPid -Force -ErrorAction SilentlyContinue }

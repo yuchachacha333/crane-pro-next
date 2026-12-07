@@ -40,14 +40,24 @@ try {
   $tcp.Dispose()
 }
 
-$pingLog = Join-Path $env:TEMP 'crane-excel-install-ping.txt'
-$prevEa = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-& powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File $helper -PingExcel > $pingLog 2>&1
-$excelOk = $LASTEXITCODE -eq 0
-$ErrorActionPreference = $prevEa
-$ping = ''
-if (Test-Path -LiteralPath $pingLog) { $ping = Get-Content -LiteralPath $pingLog -Raw -ErrorAction SilentlyContinue }
+$pingPsi = New-Object System.Diagnostics.ProcessStartInfo
+$pingPsi.FileName = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$pingPsi.Arguments = "-NoProfile -Sta -ExecutionPolicy Bypass -File `"$helper`" -PingExcel"
+$pingPsi.UseShellExecute = $false
+$pingPsi.CreateNoWindow = $true
+$pingPsi.RedirectStandardOutput = $true
+$pingPsi.RedirectStandardError = $true
+$pingProc = [System.Diagnostics.Process]::Start($pingPsi)
+$pingOutTask = $pingProc.StandardOutput.ReadToEndAsync()
+$pingErrTask = $pingProc.StandardError.ReadToEndAsync()
+if (-not $pingProc.WaitForExit(90000)) {
+  try { $pingProc.Kill() } catch {}
+  $excelOk = $false
+  $ping = 'Excelの確認が時間内に終わりませんでした。'
+} else {
+  $excelOk = $pingProc.ExitCode -eq 0
+  $ping = ("$($pingOutTask.Result)`n$($pingErrTask.Result)").Trim()
+}
 if ($listening -and $excelOk) {
   Write-Host '設定しました。これで、このパソコンでは請求書をExcelの用紙どおりのPDFにできます。' -ForegroundColor Green
 } elseif (-not $listening) {
