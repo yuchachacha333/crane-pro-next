@@ -176,11 +176,7 @@ export default function TemplateInvoice({
           <p className="mb-3 rounded-xl border-2 border-slate-800 bg-white px-4 py-3 text-center text-sm font-bold leading-relaxed text-slate-900">
             {excelNote ? (
               <>
-                {excelNote} もう一度
-                <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
-                  Excel受付を入れる
-                </a>
-                を実行してください。
+                {excelNote} もう一度、請求書ボタンを押してください。
               </>
             ) : (
               <>

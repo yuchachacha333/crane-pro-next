@@ -63,7 +63,6 @@ if ($listening -and $excelOk) {
 } elseif (-not $listening) {
   Write-Host '入れましたが、受付が始まりませんでした。Windowsの警告が出ていないか確認してください。' -ForegroundColor Yellow
 } else {
-  Write-Host '受付は始まりましたが、このパソコンでは Excel を起動できませんでした。' -ForegroundColor Yellow
-  Write-Host ($ping.Trim()) -ForegroundColor Yellow
-  Write-Host 'Excel を一度手で開いて閉じたあと、このインストールをもう一度実行してください。' -ForegroundColor Yellow
+  Write-Host '受付は入っています。入れ直しは不要です。請求書ボタンを押してください。' -ForegroundColor Yellow
+  if ($ping) { Write-Host ($ping.Trim()) -ForegroundColor Yellow }
 }

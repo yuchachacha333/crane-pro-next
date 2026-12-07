@@ -899,7 +899,7 @@ export default function BillingClient() {
               <a href="/api/invoices/helper" className="mx-1 whitespace-nowrap font-black underline">
                 Excel受付を入れる
               </a>
-              を一度だけ行ってください。Excelが開けないパソコンは、同じ操作をもう一度行ってください。「Windows によって PC が保護されました」と出たら、「詳細情報」から実行します。
+              を一度だけ行ってください。一度入れたあとは、別の請求書もボタンを押すだけで出ます。「Windows によって PC が保護されました」と出たら、「詳細情報」から実行します。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

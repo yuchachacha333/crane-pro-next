@@ -15,7 +15,7 @@ export async function GET() {
   const note = Buffer.concat([
     Buffer.from([0xef, 0xbb, 0xbf]),
     Buffer.from(
-      '1. この zip を開く。\r\n2. install-invoice-pdf.cmd をダブルクリックする。解凍しなくても入れられます。\r\n3. 「Windows によって PC が保護されました」と出たら、「詳細情報」を押してから「実行」を押す。\r\n4. 「設定しました」と出れば完了。以後は自動で始まり、窓は出ません。\r\nExcelが開けないパソコンは、Excelを一度手で開いて閉じ、もう一度この cmd を実行してください。\r\n',
+      '1. この zip を開く。\r\n2. install-invoice-pdf.cmd をダブルクリックする。解凍しなくても入れられます。\r\n3. 「Windows によって PC が保護されました」と出たら、「詳細情報」を押してから「実行」を押す。\r\n4. 「設定しました」と出れば完了。以後は自動で始まり、窓は出ません。\r\n一度入れれば、その後の請求書はボタンを押すだけで出ます。入れ直しは不要です。\r\n',
       'utf8'
     ),
   ]);

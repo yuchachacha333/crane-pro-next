@@ -4,12 +4,58 @@ param([switch]$ExcelMode, [switch]$PingExcel, [switch]$BitnessReady)
 
 $ErrorActionPreference = 'Stop'
 
-function Stop-EmbeddingExcel() {
-  Get-CimInstance Win32_Process -Filter "Name = 'EXCEL.EXE'" | Where-Object {
-    $_.CommandLine -like '*-Embedding*'
-  } | ForEach-Object {
-    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-  }
+$script:CraneExcelPids = @()
+
+function Remember-CraneExcelPid($id) {
+  if (-not $id) { return }
+  $id = [int]$id
+  $have = @($script:CraneExcelPids | Where-Object { $_ })
+  if ($have -notcontains $id) { $have += $id }
+  $script:CraneExcelPids = $have
+  $script:CraneExcelPid = $id
+  try {
+    $dir = Join-Path $env:LOCALAPPDATA 'CranePro'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $have | Set-Content -LiteralPath (Join-Path $dir 'excel-pids.txt') -Encoding ascii
+  } catch {}
+}
+
+# 受付が残した Excel だけを閉じる。手で開いた Excel はコマンドが違うので触らない。
+function Stop-OurExcel() {
+  try {
+    foreach ($id in @($script:CraneExcelPids)) {
+      Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    }
+    $script:CraneExcelPids = @()
+    $script:CraneExcelPid = $null
+    $file = Join-Path $env:LOCALAPPDATA 'CranePro\excel-pids.txt'
+    if (Test-Path -LiteralPath $file) {
+      foreach ($line in @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue)) {
+        $saved = 0
+        if (-not [int]::TryParse(([string]$line).Trim(), [ref]$saved)) { continue }
+        $proc = Get-Process -Id $saved -ErrorAction SilentlyContinue
+        if ($proc -and $proc.ProcessName -eq 'EXCEL') {
+          Stop-Process -Id $saved -Force -ErrorAction SilentlyContinue
+        }
+      }
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+    Get-CimInstance Win32_Process -Filter "Name = 'EXCEL.EXE'" -ErrorAction SilentlyContinue | Where-Object {
+      $cmd = [string]$_.CommandLine
+      ($cmd -like '*/automation*') -or ($cmd -like '*-Embedding*')
+    } | ForEach-Object {
+      Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+    # この変換で増えた Excel だけ閉じる。開始前から開いていた Excel は残す。
+    if ($script:CraneExcelArmed) {
+      $keep = @($script:CraneExcelBefore)
+      Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $keep -notcontains $_.Id } | ForEach-Object {
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
+    $script:CraneExcelArmed = $false
+    $script:CraneExcelBefore = @()
+  } catch {}
 }
 
 function Get-ExcelPath {
@@ -124,7 +170,12 @@ public static class CraneExcel {
     if (obj == null) return null;
     try {
       object app = obj.GetType().InvokeMember("Application", System.Reflection.BindingFlags.GetProperty | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance, null, obj, null);
-      if (app != null) return app;
+      if (app != null) {
+        if (!object.ReferenceEquals(app, obj)) {
+          try { Marshal.ReleaseComObject(obj); } catch {}
+        }
+        return app;
+      }
     } catch {}
     return obj;
   }
@@ -158,9 +209,14 @@ public static class CraneExcel {
 }
 '@
   }
+  # 前回の請求書で残った受付用の Excel を先に閉じる。2回目以降もここから始める。
+  Stop-OurExcel
+  Start-Sleep -Milliseconds 400
   $before = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x', '/e' -PassThru -WindowStyle Minimized
-  $script:CraneExcelPid = $proc.Id
+  $script:CraneExcelBefore = @($before)
+  $script:CraneExcelArmed = $true
+  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x', '/e', '/automation' -PassThru -WindowStyle Minimized
+  Remember-CraneExcelPid $proc.Id
   $excel = $null
   $deadline = (Get-Date).AddSeconds(25)
   while ((Get-Date) -lt $deadline -and -not $excel) {
@@ -174,39 +230,30 @@ public static class CraneExcel {
       if (-not $ids.Contains([int]$item.Id)) { $ids.Add([int]$item.Id) }
     }
     foreach ($candidate in $ids) {
+      Remember-CraneExcelPid $candidate
       $hwnd = [CraneExcel]::FindMain([uint32]$candidate)
       if ($hwnd -eq [IntPtr]::Zero) { continue }
       $excel = [CraneExcel]::TryFromWindow($hwnd)
-      if ($excel) {
-        $script:CraneExcelPid = $candidate
-        break
-      }
+      if ($excel) { break }
     }
     # ほかの Excel が動いていないときだけ、起動した側を実行中の Excel として受け取る。
     if (-not $excel -and $before.Count -eq 0 -and $ours.Count -eq 1) {
       $excel = [CraneExcel]::TryActiveExcel()
-      if ($excel) { $script:CraneExcelPid = $ours[0].Id }
+      if ($excel) { Remember-CraneExcelPid $ours[0].Id }
     }
   }
   if (-not $excel -and $before.Count -eq 0) {
-    foreach ($item in @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })) {
-      Stop-Process -Id $item.Id -Force -ErrorAction SilentlyContinue
-    }
-    try {
-      if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-    } catch {}
-    $script:CraneExcelPid = $null
+    Stop-OurExcel
     Start-Sleep -Milliseconds 800
     try { $excel = New-Object -ComObject Excel.Application } catch {}
     if ($excel) {
       $born = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
-      if ($born.Count -ge 1) { $script:CraneExcelPid = $born[-1].Id }
+      foreach ($item in $born) { Remember-CraneExcelPid $item.Id }
     }
   }
   if (-not $excel) {
-    if ($script:CraneExcelPid) { Stop-Process -Id $script:CraneExcelPid -Force -ErrorAction SilentlyContinue }
-    $script:CraneExcelPid = $null
-    throw 'このパソコンでは Excel を起動できませんでした。Excel を一度開いて閉じてから、もう一度実行してください。'
+    Stop-OurExcel
+    throw 'Excelの準備が遅れました。もう一度、請求書ボタンを押してください。'
   }
   return $excel
 }
@@ -222,21 +269,35 @@ function Prepare-Excel($excel) {
   try { $excel.PrintCommunication = $false } catch {}
 }
 
+function Release-ComObject($obj) {
+  if (-not $obj) { return }
+  try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj) } catch {
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) } catch {}
+  }
+}
+
 function Close-ExcelApp($excel, $book) {
   if ($book) {
     try { $book.Close($false) | Out-Null } catch {}
-    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($book) } catch {}
+    Release-ComObject $book
   }
   if ($excel) {
+    try { $excel.DisplayAlerts = $false } catch {}
     try { $excel.Quit() | Out-Null } catch {}
-    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) } catch {}
-  }
-  if ($script:CraneExcelPid) {
-    Stop-Process -Id $script:CraneExcelPid -Force -ErrorAction SilentlyContinue
-    $script:CraneExcelPid = $null
+    Release-ComObject $excel
   }
   [GC]::Collect()
   [GC]::WaitForPendingFinalizers()
+  $deadline = (Get-Date).AddSeconds(4)
+  while ((Get-Date) -lt $deadline) {
+    $alive = $false
+    foreach ($id in @($script:CraneExcelPids)) {
+      if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $alive = $true }
+    }
+    if (-not $alive) { break }
+    Start-Sleep -Milliseconds 300
+  }
+  Stop-OurExcel
 }
 
 function Read-ZipEntryText($entry) {
@@ -294,7 +355,7 @@ function Clear-WorkbookPrinter([string]$xlsxPath) {
 function Convert-WithExcel([string]$xlsxPath, [string]$pdfPath) {
   $excelPath = Get-ExcelPath
   if (-not $excelPath) { throw 'このパソコンに Excel が見つかりません。' }
-  Stop-EmbeddingExcel
+  Stop-OurExcel
   Start-Sleep -Milliseconds 400
   $excel = $null
   $book = $null
@@ -311,7 +372,7 @@ function Convert-WithExcel([string]$xlsxPath, [string]$pdfPath) {
   } catch {
       Close-ExcelApp $excel $null
       $excel = $null
-      Stop-EmbeddingExcel
+      Stop-OurExcel
     Clear-WorkbookPrinter $xlsxPath
     Start-Sleep -Milliseconds 400
     Unblock-File -LiteralPath $xlsxPath -ErrorAction SilentlyContinue
@@ -389,19 +450,22 @@ function Invoke-ExcelConvert([string]$xlsxPath, [string]$pdfPath) {
   $psi.EnvironmentVariables['CRANE_PDF'] = $pdfPath
   $psi.EnvironmentVariables['CRANE_ERR'] = $errPath
   $child = [System.Diagnostics.Process]::Start($psi)
-  if (-not $child.WaitForExit(45000)) {
-    Stop-EmbeddingExcel
-    try { $child.Kill() } catch {}
-    throw 'Excelが応答しないため中断しました。もう一度押してください。'
-  }
-  if ($child.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pdfPath)) {
-    $detail = ''
-    if (Test-Path -LiteralPath $errPath) {
-      $detail = (Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)
+  try {
+    if (-not $child.WaitForExit(45000)) {
+      try { $child.Kill() } catch {}
+      throw 'Excelが応答しないため中断しました。もう一度、請求書ボタンを押してください。'
     }
-    $detail = "$detail".Trim()
-    if ($detail) { throw $detail }
-    throw 'このパソコンの Excel で請求書を開けませんでした。'
+    if ($child.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $pdfPath)) {
+      $detail = ''
+      if (Test-Path -LiteralPath $errPath) {
+        $detail = (Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)
+      }
+      $detail = "$detail".Trim()
+      if ($detail) { throw $detail }
+      throw 'このパソコンの Excel で請求書を開けませんでした。'
+    }
+  } finally {
+    Stop-OurExcel
   }
 }
 
