@@ -41,8 +41,11 @@ try {
 }
 
 $pingLog = Join-Path $env:TEMP 'crane-excel-install-ping.txt'
+$prevEa = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 & powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File $helper -PingExcel > $pingLog 2>&1
 $excelOk = $LASTEXITCODE -eq 0
+$ErrorActionPreference = $prevEa
 $ping = ''
 if (Test-Path -LiteralPath $pingLog) { $ping = Get-Content -LiteralPath $pingLog -Raw -ErrorAction SilentlyContinue }
 if ($listening -and $excelOk) {

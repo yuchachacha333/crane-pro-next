@@ -103,7 +103,7 @@ public static class CraneExcel {
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppvObject);
+  [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwObjectID, byte[] riid, [MarshalAs(UnmanagedType.IUnknown)] ref object ppvObject);
   public static IntPtr FindMain(uint pid) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -117,32 +117,44 @@ public static class CraneExcel {
     }, IntPtr.Zero);
     return found;
   }
-  public static object FromWindow(IntPtr hwnd) {
-    var iid = new Guid("00020400-0000-0000-C000-000000000046");
-    object obj;
-    int hr = AccessibleObjectFromWindow(hwnd, 0xFFFFFFF0, ref iid, out obj);
-    if (hr < 0 || obj == null) throw new System.ComponentModel.Win32Exception(hr);
+  public static object TryFromWindow(IntPtr hwnd) {
+    if (hwnd == IntPtr.Zero) return null;
+    var iid = new Guid("00020400-0000-0000-C000-000000000046").ToByteArray();
+    object obj = null;
+    int hr = AccessibleObjectFromWindow(hwnd, 0xFFFFFFF0, iid, ref obj);
+    if (hr < 0 || obj == null) return null;
     return obj;
   }
 }
 '@
   }
-  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x -Embedding' -PassThru -WindowStyle Minimized
+  $before = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $proc = Start-Process -FilePath $excelPath -ArgumentList '/x' -PassThru -WindowStyle Minimized
   $script:CraneExcelPid = $proc.Id
-  $hwnd = [IntPtr]::Zero
-  $deadline = (Get-Date).AddSeconds(15)
-  while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 250
-    if ($proc.HasExited) { break }
-    $hwnd = [CraneExcel]::FindMain([uint32]$proc.Id)
-    if ($hwnd -ne [IntPtr]::Zero) { break }
+  $excel = $null
+  $deadline = (Get-Date).AddSeconds(20)
+  while ((Get-Date) -lt $deadline -and -not $excel) {
+    Start-Sleep -Milliseconds 400
+    $pidToUse = $proc.Id
+    if ($proc.HasExited) {
+      $born = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })
+      if ($born.Count -eq 0) { break }
+      $pidToUse = $born[-1].Id
+      $script:CraneExcelPid = $pidToUse
+    }
+    $hwnd = [CraneExcel]::FindMain([uint32]$pidToUse)
+    if ($hwnd -eq [IntPtr]::Zero) { continue }
+    $excel = [CraneExcel]::TryFromWindow($hwnd)
   }
-  if ($hwnd -eq [IntPtr]::Zero) {
-    if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
+  if (-not $excel -and $before.Count -eq 0) {
+    try { $excel = New-Object -ComObject Excel.Application } catch {}
+  }
+  if (-not $excel) {
+    if ($script:CraneExcelPid) { Stop-Process -Id $script:CraneExcelPid -Force -ErrorAction SilentlyContinue }
     $script:CraneExcelPid = $null
-    throw 'このパソコンでは Excel を起動できませんでした。'
+    throw 'このパソコンでは Excel を起動できませんでした。Excel を一度開いて閉じてから、もう一度実行してください。'
   }
-  return [CraneExcel]::FromWindow($hwnd)
+  return $excel
 }
 
 function Prepare-Excel($excel) {
