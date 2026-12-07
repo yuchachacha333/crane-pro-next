@@ -963,8 +963,12 @@ export default function BillingClient() {
     );
   }
 
+  function unitIsConfirmed(group: Group, unit: OutputUnit | undefined) {
+    return Boolean(unit && confirmed[issueKey(group.code, unit.jobKey)]);
+  }
+
   function siteOutputButtons(group: Group, site: SiteGroup) {
-    if (!isPerSiteTemplate(group.name, group.code) || !invoiceReady(countsOf(group))) return null;
+    if (!isPerSiteTemplate(group.name, group.code) || !unitIsConfirmed(group, unitFor(group, site))) return null;
     const done = isIssued(group.code, siteJobKey(site));
     return (
       <>
@@ -991,6 +995,23 @@ export default function BillingClient() {
           Gmail
         </button>
       </>
+    );
+  }
+
+  function sumitomoOutputButton(group: Group, site: SiteGroup, index: number) {
+    if (!isSumitomoCustomer(group.code) || !unitIsConfirmed(group, unitFor(group, site))) return null;
+    const done = isIssued(group.code, siteJobKey(site));
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          clearBundle();
+          openSumitomo(group, site, index);
+        }}
+        className={`mr-3 h-8 rounded-lg px-3 text-xs font-extrabold ${done ? 'border-2 border-teal-700 bg-white text-teal-800' : 'bg-teal-700 text-white'}`}
+      >
+        {done ? '再出力' : '請求書'}
+      </button>
     );
   }
 
@@ -1045,6 +1066,10 @@ export default function BillingClient() {
 
   async function printTemplate(group: Group, site?: SiteGroup, lead = '') {
     const unit = unitFor(group, site);
+    if (bySite(group) && !unitIsConfirmed(group, unit)) {
+      setNotice('確認OKを付けてから、この請求書を出してください。');
+      return;
+    }
     issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? '', jobIds: unit?.jobIds ?? [] };
     if (!period || pdfLock.current) return;
     pdfLock.current = true;
@@ -1069,6 +1094,10 @@ export default function BillingClient() {
 
   async function mailTemplate(group: Group, site?: SiteGroup, lead = '') {
     const unit = unitFor(group, site);
+    if (bySite(group) && !unitIsConfirmed(group, unit)) {
+      setNotice('確認OKを付けてから、この請求書を出してください。');
+      return;
+    }
     issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? '', jobIds: unit?.jobIds ?? [] };
     if (!period || pdfLock.current) return;
     const popup = window.open('about:blank', '_blank');
@@ -1181,6 +1210,10 @@ export default function BillingClient() {
 
   function openSumitomo(group: Group, site: SiteGroup, index: number) {
     const unit = unitFor(group, site);
+    if (!unitIsConfirmed(group, unit)) {
+      setNotice('確認OKを付けてから、この工事の請求書を出してください。');
+      return;
+    }
     issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? siteJobKey(site), jobIds: unit?.jobIds ?? site.jobs.map((job) => job.id) };
     const party = customers.find((customer) => customer.code === group.code);
     const month = (anchor || '').slice(0, 7).replace('-', '');
@@ -1413,8 +1446,8 @@ export default function BillingClient() {
               {bySite(selected) ? (
                 <p className="text-xs font-bold text-slate-600">
                   {isSumitomoCustomer(selected.code)
-                    ? '各工事の内容を見て確認OKを付けてください。全部付くと、まとめて出せます。'
-                    : '各現場の内容を見て確認OKを付けてください。全部付くと、まとめて出せます。'}
+                    ? '確認OKを付けた工事から出せます。全部付くと、まとめて出せます。'
+                    : '確認OKを付けた現場から出せます。全部付くと、まとめて出せます。'}
                 </p>
               ) : (
                 confirmControl(selected, unitsOf(selected)[0])
@@ -1458,18 +1491,7 @@ export default function BillingClient() {
                             <td colSpan={8} className="px-3 py-2 font-black">
                               {bySite(selected) ? confirmControl(selected, unitFor(selected, site)) : null}
                               {siteOutputButtons(selected, site)}
-                              {isSumitomoCustomer(selected.code) && invoiceReady(countsOf(selected)) && isIssued(selected.code, siteJobKey(site)) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    clearBundle();
-                                    openSumitomo(selected, site, index);
-                                  }}
-                                  className="mr-3 h-8 rounded-lg border-2 border-teal-700 bg-white px-3 text-xs font-extrabold text-teal-800"
-                                >
-                                  再出力
-                                </button>
-                              ) : null}
+                              {sumitomoOutputButton(selected, site, index)}
                               {siteHeading(site)}
                               {bySite(selected) ? <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span> : null}
                             </td>
@@ -1592,18 +1614,7 @@ export default function BillingClient() {
                           <span className={`shrink-0 text-xs font-black ${confirmed[issueKey(group.code, siteJobKey(site))] ? 'text-teal-800' : 'text-amber-800'}`}>
                             {confirmed[issueKey(group.code, siteJobKey(site))] ? '確認OK' : '未確認'}
                           </span>
-                          {invoiceReady(countsOf(group)) && done ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                clearBundle();
-                                openSumitomo(group, site, index);
-                              }}
-                              className="ml-auto h-9 w-24 shrink-0 rounded-lg border-2 border-teal-700 bg-white text-sm font-extrabold text-teal-800 sm:ml-0"
-                            >
-                              再度出す
-                            </button>
-                          ) : null}
+                          {sumitomoOutputButton(group, site, index)}
                         </li>
                       );
                     })}
