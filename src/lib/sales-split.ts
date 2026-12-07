@@ -1,5 +1,7 @@
 export type SalesJob = {
   supplier_name?: string | null;
+  operator_name?: string | null;
+  operator_code?: string | null;
   amount: number;
   purchase_amount?: number | null;
 };
@@ -10,6 +12,8 @@ export type SalesSplit = {
   ownCount: number;
   outsourcedSales: number;
   outsourcedCount: number;
+  unassignedSales: number;
+  unassignedCount: number;
   cost: number;
   costMissing: number;
   margin: number;
@@ -18,6 +22,12 @@ export type SalesSplit = {
 
 export function outsourcedJob(job: { supplier_name?: string | null }) {
   return Boolean(String(job.supplier_name || '').trim());
+}
+
+/** 自社オペレーターが入っている配車。庸車先がある行は含めない。 */
+export function ownOperatorJob(job: { supplier_name?: string | null; operator_name?: string | null; operator_code?: string | null }) {
+  if (outsourcedJob(job)) return false;
+  return Boolean(String(job.operator_name || '').trim() || String(job.operator_code || '').trim());
 }
 
 function knownCost(value: number | null | undefined) {
@@ -34,6 +44,8 @@ export function splitSales(jobs: SalesJob[]): SalesSplit {
     ownCount: 0,
     outsourcedSales: 0,
     outsourcedCount: 0,
+    unassignedSales: 0,
+    unassignedCount: 0,
     cost: 0,
     costMissing: 0,
     margin: 0,
@@ -43,8 +55,13 @@ export function splitSales(jobs: SalesJob[]): SalesSplit {
     const amount = Number(job.amount) || 0;
     totals.sales += amount;
     if (!outsourcedJob(job)) {
-      totals.ownIncome += amount;
-      totals.ownCount += 1;
+      if (ownOperatorJob(job)) {
+        totals.ownIncome += amount;
+        totals.ownCount += 1;
+      } else {
+        totals.unassignedSales += amount;
+        totals.unassignedCount += 1;
+      }
       continue;
     }
     totals.outsourcedSales += amount;

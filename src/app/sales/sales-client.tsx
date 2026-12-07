@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
-import SalesTrend from '@/components/sales-trend';
+import SalesTrend, { SalesCards } from '@/components/sales-trend';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
 import { splitSales } from '@/lib/sales-split';
@@ -18,6 +18,7 @@ type Job = {
   shift_type?: string | null;
   supplier_name: string | null;
   operator_name: string | null;
+  operator_code?: string | null;
   unit_price: number | null;
   total_sales_amount: number | null;
   purchase_amount?: number | null;
@@ -214,7 +215,7 @@ export default function SalesClient() {
           <div>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">売上集計</h1>
             <p className="text-sm text-slate-600 mt-1">
-              自社で配車した収入は配車収入、他社へ配車した分は請求額から外注費を引いたマージンです。粗利益はその合計です。基本単価は配車の単価を使い、未保存の行は得意先・機種の自動単価で計上します（キャンセルは除きます）。
+              配車収入は、自社オペレーターが入っている配車の売上です。オペレーターも庸車先も空の行は未配車で、配車収入には入れません。他社へ配車した分は、請求額から外注費を引いたマージンです。粗利益は配車収入とマージンの合計です。
             </p>
           </div>
           {view !== 'trend' && (
@@ -238,26 +239,9 @@ export default function SalesClient() {
         {error && <p className="mb-3 text-sm font-bold text-rose-700">{error}</p>}
 
         {view !== 'trend' && (
-        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
-          {[
-            { label: '総売上', value: money(totals.sales), sub: `${totals.count}件`, tone: '' },
-            { label: '配車収入', value: money(totals.ownIncome), sub: `自社で配車した ${totals.ownCount}件`, tone: 'border-teal-700 bg-teal-50' },
-            { label: '他社配車のマージン', value: money(totals.margin), sub: `他社へ配車した ${totals.outsourcedCount}件`, tone: 'border-amber-600 bg-amber-50' },
-            { label: '外注費', value: money(totals.cost), sub: totals.costMissing ? `仕入額が未設定 ${totals.costMissing}件` : '他社へ支払う金額', tone: '' },
-            {
-              label: '粗利益',
-              value: money(totals.gross),
-              sub: totals.sales ? `配車収入 + マージン　${Math.round((totals.gross / totals.sales) * 1000) / 10}%` : '配車収入 + マージン',
-              tone: '',
-            },
-          ].map((card) => (
-            <div key={card.label} className={`rounded-2xl border border-slate-200 bg-white p-4 shadow-sm ${card.tone}`}>
-              <div className="text-sm font-extrabold text-slate-600">{card.label}</div>
-              <div className="mt-1 text-2xl font-black text-black">{card.value}</div>
-              {card.sub && <div className="text-xs font-bold text-slate-600">{card.sub}</div>}
-            </div>
-          ))}
-        </div>
+          <div className="mb-4">
+            <SalesCards parts={totals} jobCount={totals.count} />
+          </div>
         )}
 
         <div className="mb-3 flex gap-2 overflow-x-auto">
@@ -356,6 +340,7 @@ export default function SalesClient() {
                     ? g.rows.map((r) => {
                           const unpriced = r.base == null && !r.extraTotal;
                           const hasSup = Boolean((r.supplier_name || '').trim());
+                          const hasOp = Boolean((r.operator_name || '').trim() || (r.operator_code || '').trim());
                           const cost = r.purchase_amount != null ? Number(r.purchase_amount) : null;
                           return (
                             <tr key={r.id} className="bg-slate-50 text-sm">
@@ -379,7 +364,7 @@ export default function SalesClient() {
                               {view !== 'model' && (
                                 <td className={`${td} text-right font-bold`}>
                                   {!hasSup ? (
-                                    '配車収入'
+                                    hasOp ? '配車収入' : '未配車'
                                   ) : (
                                     <>
                                       {view === 'customer' && <span className="mr-1 text-xs">{r.supplier_name}</span>}
@@ -390,7 +375,7 @@ export default function SalesClient() {
                               )}
                               {view !== 'model' && (
                                 <td className={`${td} text-right font-bold`}>
-                                  {!hasSup ? (unpriced ? '—' : money(r.amount)) : cost != null ? money(r.amount - cost) : '—'}
+                                  {!hasSup ? (hasOp && !unpriced ? money(r.amount) : '—') : cost != null ? money(r.amount - cost) : '—'}
                                 </td>
                               )}
                             </tr>
