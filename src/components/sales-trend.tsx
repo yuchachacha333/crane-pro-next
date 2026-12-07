@@ -133,6 +133,7 @@ function Bars({ months, byMonth }: { months: string[]; byMonth: Map<string, Sale
             return { ...layer, h, y };
           });
           const topY = drawn.reduce((min, layer) => (layer.h > 0 ? Math.min(min, layer.y) : min), base);
+          const seams = drawn.filter((layer) => layer.h > 0).slice(1);
           return (
             <g key={month}>
               {drawn.map((layer) =>
@@ -147,6 +148,10 @@ function Bars({ months, byMonth }: { months: string[]; byMonth: Map<string, Sale
                   </g>
                 ) : null
               )}
+              {seams.map((layer) => (
+                <line key={`seam-${layer.key}`} x1={x} x2={x + 32} y1={layer.y} y2={layer.y} stroke="#ffffff" strokeWidth="2.5" />
+              ))}
+              {topY < base ? <rect x={x + 0.5} y={topY + 0.5} width="31" height={base - topY - 1} fill="none" stroke="#0f172a" strokeWidth="1.25" /> : null}
               <text x={x + 16} y={Math.max(14, topY - 8)} textAnchor="middle" fontSize="11" fontWeight="800" fill="#0f172a">
                 {yenShort(parts?.sales ?? 0)}
               </text>
