@@ -137,6 +137,10 @@ async function restoreTemplatePrint(buffer: Buffer, templateFile: string) {
     else if (/<sheetPr\b/.test(xml)) xml = xml.replace(/<sheetPr\b[^>]*>/, (tag) => `${tag}${setupPr}`);
     else xml = xml.replace(/<dimension\b/, `<sheetPr>${setupPr}</sheetPr><dimension`);
   }
+  const drawing = source.match(/<drawing\b[^>]*\/>/)?.[0] || '';
+  if (drawing) {
+    xml = /<drawing\b/.test(xml) ? xml.replace(/<drawing\b[^>]*\/>/, drawing) : xml.replace('</worksheet>', `${drawing}</worksheet>`);
+  }
   zip.file(sheetPath, xml);
   for (const name of Object.keys(original.files)) {
     if (/^xl\/(drawings\/|media\/|printerSettings\/)/.test(name)) {
