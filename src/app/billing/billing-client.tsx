@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Pencil } from 'lucide-react';
 import AppSidebar from '@/components/app-sidebar';
 import InvoicePreview from '@/components/invoice-preview';
 import TemplateInvoice from '@/components/template-invoice';
-import { SUMITOMO_CLOSE, SUMITOMO_PERIOD, billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
+import { SUMITOMO_CLOSE, SUMITOMO_PERIOD, billingCloseKey, billingPeriod, closeLabel } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { gmailComposeUrl } from '@/lib/gmail-compose';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
@@ -348,7 +348,7 @@ export default function BillingClient() {
   const closes = useMemo(() => {
     const seen = new Set<string>();
     for (const customer of customers) {
-      const key = closeKeyOf(customer.closing_day);
+      const key = billingCloseKey(customer);
       if (key) seen.add(key);
     }
     return [...seen].sort((a, b) => {
@@ -460,10 +460,10 @@ export default function BillingClient() {
     };
   }, [companyId, anchor, close]);
 
-  // 住友林業は締日がない。印刷していない配車を、月をまたいで工事ごとに集める。
+  // 住友林業は00日締め。印刷していない配車を月をまたいで集め、00日締めを選んだときだけ出す。
   useEffect(() => {
     if (!companyId) return;
-    const codes = [...new Set(customers.filter((customer) => isSumitomoCustomer(customer.code)).flatMap((customer) => codeVariants(customer.code)))];
+    const codes = [...new Set(customers.filter((customer) => isSumitomoCustomer(customer.code, customer.name)).flatMap((customer) => codeVariants(customer.code)))];
     if (codes.length === 0) {
       sumitomoIdRef.current = new Set();
       setSumitomoJobs([]);
@@ -591,7 +591,7 @@ export default function BillingClient() {
         setIssues((current) => {
           const next = { ...current };
           for (const key of Object.keys(next)) {
-            if (isSumitomoCustomer(key.split('|')[0] || '')) delete next[key];
+            if (codes.some((item) => sameCode(item, key.split('|')[0] || ''))) delete next[key];
           }
           for (const row of issueRes.data ?? []) {
             const key = `${String(row.customer_code || '')}|${String(row.job_key || '')}`;
@@ -607,7 +607,7 @@ export default function BillingClient() {
         setConfirmed((current) => {
           const next = { ...current };
           for (const key of Object.keys(next)) {
-            if (isSumitomoCustomer(key.split('|')[0] || '')) delete next[key];
+            if (codes.some((item) => sameCode(item, key.split('|')[0] || ''))) delete next[key];
           }
           for (const row of confirmRes.data ?? []) {
             next[`${String(row.customer_code || '')}|${String(row.job_key || '')}`] = String(row.confirmed_at || '');
@@ -624,7 +624,7 @@ export default function BillingClient() {
 
   const closeByCode = useMemo(() => {
     const map = new Map<string, string>();
-    for (const customer of customers) map.set(customer.code, closeKeyOf(customer.closing_day));
+    for (const customer of customers) map.set(customer.code, billingCloseKey(customer));
     return map;
   }, [customers]);
 
@@ -642,14 +642,20 @@ export default function BillingClient() {
     return map;
   }, [customers]);
 
+  const partyIsSumitomo = useCallback((code: string, name = '') => {
+    if (isSumitomoCustomer(code, name)) return true;
+    const master = customers.find((customer) => sameCode(customer.code, code));
+    return Boolean(master && isSumitomoCustomer(master.code, master.name));
+  }, [customers]);
+
   const { groups, skipped } = useMemo(() => {
     const bucket = new Map<string, Group>();
     let skippedCount = 0;
     for (const job of jobs) {
       if (job.is_cancelled || job.is_day_off) continue;
       const code = (job.customer_code || '').trim();
-      // 住友林業は締日で切らない。未印刷の工事として別枠に出す。
-      if (isSumitomoCustomer(code)) continue;
+      // 住友林業は00日締めの別枠だけに出す。マスタの締日が20でも、ここには載せない。
+      if (partyIsSumitomo(code, job.customer_name || '')) continue;
       const key = code ? closeByCode.get(code) || '' : '';
       if (key !== close) {
         skippedCount += 1;
@@ -673,7 +679,7 @@ export default function BillingClient() {
       bucket.set(code, current);
     }
     const list = [...bucket.values()].map((group) => {
-      const byJobCode = isSumitomoCustomer(group.code);
+      const byJobCode = isSumitomoCustomer(group.code, group.name);
       const sites = new Map<string, SiteGroup>();
       group.jobs.sort((a, b) => a.work_date.localeCompare(b.work_date) || (a.start_time || '').localeCompare(b.start_time || ''));
       for (const job of group.jobs) {
@@ -694,7 +700,7 @@ export default function BillingClient() {
     });
     list.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
     return { groups: list, skipped: skippedCount };
-  }, [jobs, extras, close, closeByCode, nameByCode, addressByCode, models, autoPrices]);
+  }, [jobs, extras, close, closeByCode, nameByCode, addressByCode, models, autoPrices, partyIsSumitomo]);
 
   const total = groups.reduce((sum, group) => sum + group.amount, 0);
 
@@ -714,13 +720,13 @@ export default function BillingClient() {
     const printedRows: BillJob[] = [];
     for (const job of sumitomoJobs) {
       if (job.is_cancelled || job.is_day_off) continue;
-      if (!isSumitomoCustomer(job.customer_code || '')) continue;
+      if (!partyIsSumitomo(job.customer_code || '', job.customer_name || '')) continue;
       const row = priceOf(job);
       if (lockedIds.has(job.id)) printedRows.push(row);
       else openRows.push(row);
     }
     return { open: packByJobCode(openRows, labelOf), printed: packByJobCode(printedRows, labelOf) };
-  }, [sumitomoJobs, sumitomoExtras, sumitomoAuto, models, customers, lockedIds]);
+  }, [sumitomoJobs, sumitomoExtras, sumitomoAuto, models, customers, lockedIds, partyIsSumitomo]);
 
   const selected = detail
     ? groups.find((group) => sameCode(group.code, detail.code)) || sumitomoLists.open.find((group) => sameCode(group.code, detail.code))
@@ -803,7 +809,7 @@ export default function BillingClient() {
   }
 
   function bySite(group: { name: string; code: string }) {
-    return isSumitomoCustomer(group.code) || isPerSiteTemplate(group.name, group.code);
+    return isSumitomoCustomer(group.code, group.name) || isPerSiteTemplate(group.name, group.code);
   }
 
   async function loadTemplateLayouts(group: Group, siteName?: string) {
@@ -863,7 +869,7 @@ export default function BillingClient() {
         if (!issueError) {
           for (const row of data ?? []) {
             const code = String(row.customer_code || '');
-            if (isSumitomoCustomer(code)) continue;
+            if (partyIsSumitomo(code)) continue;
             const key = issueKey(code, String(row.job_key || ''));
             const entry = (next[key] ??= {});
             if (row.kind === 'print' || row.kind === 'mail') entry[row.kind as 'print' | 'mail'] = String(row.issued_at || '');
@@ -872,7 +878,7 @@ export default function BillingClient() {
         setIssues((current) => {
           const kept: Record<string, { print?: string; mail?: string }> = {};
           for (const [key, value] of Object.entries(current)) {
-            if (isSumitomoCustomer(key.split('|')[0] || '')) kept[key] = value;
+            if (partyIsSumitomo(key.split('|')[0] || '')) kept[key] = value;
           }
           return { ...next, ...kept };
         });
@@ -888,13 +894,13 @@ export default function BillingClient() {
         const next: Record<string, string> = {};
         for (const row of data ?? []) {
           const code = String(row.customer_code || '');
-          if (isSumitomoCustomer(code)) continue;
+          if (partyIsSumitomo(code)) continue;
           next[issueKey(code, String(row.job_key || ''))] = String(row.confirmed_at || '');
         }
         setConfirmed((current) => {
           const kept: Record<string, string> = {};
           for (const [key, value] of Object.entries(current)) {
-            if (isSumitomoCustomer(key.split('|')[0] || '')) kept[key] = value;
+            if (partyIsSumitomo(key.split('|')[0] || '')) kept[key] = value;
           }
           return { ...next, ...kept };
         });
@@ -942,7 +948,7 @@ export default function BillingClient() {
   }, [companyId, jobs]);
 
   function recordScope(code: string) {
-    if (isSumitomoCustomer(code)) return { periodStart: SUMITOMO_PERIOD, closeKey: SUMITOMO_CLOSE };
+    if (partyIsSumitomo(code)) return { periodStart: SUMITOMO_PERIOD, closeKey: SUMITOMO_CLOSE };
     if (!period) return null;
     return { periodStart: period.start, closeKey: close };
   }
@@ -953,7 +959,7 @@ export default function BillingClient() {
     if (!target || !scope || !companyId) return;
     const now = new Date().toISOString();
     const key = issueKey(target.code, target.jobKey);
-    const sumitomo = isSumitomoCustomer(target.code);
+    const sumitomo = partyIsSumitomo(target.code);
     setIssues((current) => ({ ...current, [key]: { ...current[key], [kind]: now } }));
     const { error: markError } = await supabase.from('invoice_issues').upsert(
       {
@@ -1055,13 +1061,13 @@ export default function BillingClient() {
       unitCount: units.length,
       confirmedCount: units.filter((unit) => confirmed[issueKey(group.code, unit.jobKey)]).length,
       issuedCount: units.filter((unit) =>
-        isSumitomoCustomer(group.code) ? unit.jobIds.length > 0 && unit.jobIds.every((id) => lockedIds.has(id)) : isIssued(group.code, unit.jobKey)
+        isSumitomoCustomer(group.code, group.name) ? unit.jobIds.length > 0 && unit.jobIds.every((id) => lockedIds.has(id)) : isIssued(group.code, unit.jobKey)
       ).length,
     };
   }
 
   function nounOf(group: Group): '現場' | '工事' | '' {
-    if (isSumitomoCustomer(group.code)) return '工事';
+    if (isSumitomoCustomer(group.code, group.name)) return '工事';
     if (isPerSiteTemplate(group.name, group.code)) return '現場';
     return '';
   }
@@ -1268,7 +1274,7 @@ export default function BillingClient() {
   async function presentUnit(group: Group, unit: OutputUnit, kind: 'print' | 'mail', lead: string) {
     rememberTarget(group, unit);
     setBundleLead(lead);
-    if (isSumitomoCustomer(group.code) && unit.site) {
+    if (isSumitomoCustomer(group.code, group.name) && unit.site) {
       openSumitomo(group, unit.site, unit.index);
       return;
     }
@@ -1301,7 +1307,7 @@ export default function BillingClient() {
     }
     const units = unitsOf(group);
     const pending = units.filter((unit) =>
-      isSumitomoCustomer(group.code) ? !unit.jobIds.every((id) => lockedIds.has(id)) : !isIssued(group.code, unit.jobKey)
+      isSumitomoCustomer(group.code, group.name) ? !unit.jobIds.every((id) => lockedIds.has(id)) : !isIssued(group.code, unit.jobKey)
     );
     const chosen = pending.length ? pending : units;
     const steps: BundleStep[] = chosen.map((unit, index) => ({
@@ -1451,7 +1457,7 @@ export default function BillingClient() {
   }
 
   function sumitomoOutputButton(group: Group, site: SiteGroup, index: number) {
-    if (!isSumitomoCustomer(group.code) || !unitIsConfirmed(group, unitFor(group, site))) return null;
+    if (!isSumitomoCustomer(group.code, group.name) || !unitIsConfirmed(group, unitFor(group, site))) return null;
     const done = site.jobs.length > 0 && site.jobs.every((job) => lockedIds.has(job.id));
     return (
       <button
@@ -1725,10 +1731,10 @@ export default function BillingClient() {
 
   // 請求明細の1件分（本体の行＋付帯売上の行）
   function siteHeading(site: SiteGroup) {
-    const span = isSumitomoCustomer(detail?.code || '') ? workSpan(site.jobs) : '';
+    const span = partyIsSumitomo(detail?.code || '') ? workSpan(site.jobs) : '';
     const withSpan = (text: string) => (span ? `${text}　${span}` : text);
     if (site.jobCode) return withSpan(`工事コード ${site.jobCode}　${site.name}`);
-    if (isSumitomoCustomer(detail?.code || '')) return withSpan(`工事コード未入力　${site.name}`);
+    if (partyIsSumitomo(detail?.code || '')) return withSpan(`工事コード未入力　${site.name}`);
     const codes = [...new Set(site.jobs.map((job) => String(job.client_job_code || '').trim()).filter(Boolean))];
     return codes.length ? `現場：${site.name}　${codes.join('、')}` : `現場：${site.name}`;
   }
@@ -1873,7 +1879,16 @@ export default function BillingClient() {
             />
             <select
               value={close}
-              onChange={(event) => setClose(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setClose(next);
+                if (next === '00') return;
+                setDetail((current) => {
+                  if (!current) return current;
+                  const master = customers.find((customer) => sameCode(customer.code, current.code));
+                  return master && isSumitomoCustomer(master.code, master.name) ? null : current;
+                });
+              }}
               className="h-14 min-w-44 rounded-2xl border-2 border-slate-400 bg-white px-4 text-xl font-black text-black"
             >
               {closes.map((key) => (
@@ -1903,20 +1918,20 @@ export default function BillingClient() {
         {notice && <p className="mb-4 text-sm font-bold text-teal-800">{notice}</p>}
         {loading && <p className="text-sm font-bold text-slate-500">集計しています...</p>}
 
-        {!loading && groups.length === 0 && !selected && (
+        {!loading && groups.length === 0 && !selected && !(close === '00' && customers.some((customer) => isSumitomoCustomer(customer.code, customer.name))) && (
           <section className="bg-white border border-slate-200 rounded-2xl p-6 text-sm font-bold text-slate-500">
             この締め期間に、締日が一致する配車はありません。配車ボードで入力した行が対象です。
           </section>
         )}
 
-        {!selected && customers.some((customer) => isSumitomoCustomer(customer.code)) && (
+        {!selected && close === '00' && customers.some((customer) => isSumitomoCustomer(customer.code, customer.name)) && (
           <section className="mb-6 overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm">
             <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-black">住友林業ホームエンジニアリング</h2>
                   <p className="mt-1 max-w-3xl text-sm font-bold leading-relaxed text-slate-600">
-                    締め日はありません。印刷していない工事は、月をまたいでもここに残ります。印刷済みにすると、その工事は次から出てきません。
+                    00日締めです。印刷していない工事は、月をまたいでもここに残ります。20日締めなど、ほかの締日には出しません。印刷済みにすると、その工事は次から出てきません。
                   </p>
                 </div>
                 <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold">
@@ -2005,7 +2020,7 @@ export default function BillingClient() {
             <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100">
               {bySite(selected) ? (
                 <p className="text-xs font-bold text-slate-600">
-                  {isSumitomoCustomer(selected.code)
+                  {isSumitomoCustomer(selected.code, selected.name)
                     ? '確認OKを付けた工事から出せます。印刷済みにすると、その工事は次から出てきません。月をまたいだ分も、印刷するまで残ります。'
                     : '確認OKを付けた現場から出せます。全部付くと、まとめて出せます。'}
                 </p>
@@ -2028,7 +2043,7 @@ export default function BillingClient() {
               <h2 className="text-xl font-extrabold">{selected.name}</h2>
               {selected.address && <p className="text-sm font-bold text-slate-600">{selected.address}</p>}
               <p className="text-sm font-bold text-slate-500">
-                {isSumitomoCustomer(selected.code) ? '工事コード別の請求' : isPerSiteTemplate(selected.name, selected.code) || detail?.mode === 'site' ? '現場別の請求' : '請求明細'}　{selected.jobs.length}件　{amountLabel(selected)}
+                {isSumitomoCustomer(selected.code, selected.name) ? '工事コード別の請求' : isPerSiteTemplate(selected.name, selected.code) || detail?.mode === 'site' ? '現場別の請求' : '請求明細'}　{selected.jobs.length}件　{amountLabel(selected)}
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -2051,13 +2066,13 @@ export default function BillingClient() {
                         <React.Fragment key={`${site.jobCode}:${site.name}:${index}`}>
                           <tr className="border-t-2 border-slate-300 bg-slate-100">
                             <td colSpan={8} className="px-3 py-2 font-black">
-                              {isSumitomoCustomer(selected.code) ? printedBox(selected, site, false) : null}
+                              {isSumitomoCustomer(selected.code, selected.name) ? printedBox(selected, site, false) : null}
                               {bySite(selected) || detail?.mode === 'site' ? confirmControl(selected, siteUnit(selected, site, index)) : null}
                               {siteOutputButtons(selected, site)}
                               {sumitomoOutputButton(selected, site, index)}
                               {detail?.mode === 'site' ? plainSiteOutput(selected, site) : null}
                               {siteHeading(site)}
-                              {(bySite(selected) || detail?.mode === 'site') && !isSumitomoCustomer(selected.code) ? (
+                              {(bySite(selected) || detail?.mode === 'site') && !isSumitomoCustomer(selected.code, selected.name) ? (
                                 <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span>
                               ) : null}
                             </td>
@@ -2110,7 +2125,7 @@ export default function BillingClient() {
                     {group.address && <div className="mt-0.5 text-xs font-bold text-slate-500">{group.address}</div>}
                     <div className="mt-1 text-sm font-bold text-slate-600">
                       {group.jobs.length}件
-                      {isSumitomoCustomer(group.code) ? `　${group.sites.length}工事` : ''}
+                      {isSumitomoCustomer(group.code, group.name) ? `　${group.sites.length}工事` : ''}
                       {isPerSiteTemplate(group.name, group.code) ? `　${group.sites.length}現場` : ''}　
                       <span className="font-black text-slate-900">{amountLabel(group)}</span>
                     </div>
@@ -2121,7 +2136,7 @@ export default function BillingClient() {
                       onClick={() => setDetail({ code: group.code, mode: bySite(group) ? 'site' : 'flat' })}
                       className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold text-slate-800 hover:bg-slate-50"
                     >
-                      {isSumitomoCustomer(group.code) ? '工事別の請求明細' : isPerSiteTemplate(group.name, group.code) ? '現場別の請求明細' : '請求明細'}
+                      {isSumitomoCustomer(group.code, group.name) ? '工事別の請求明細' : isPerSiteTemplate(group.name, group.code) ? '現場別の請求明細' : '請求明細'}
                     </button>
                     {!bySite(group) && (
                       <button
@@ -2158,7 +2173,7 @@ export default function BillingClient() {
                     })}
                   </ul>
                 )}
-                {isSumitomoCustomer(group.code) && (
+                {isSumitomoCustomer(group.code, group.name) && (
                   <ul className="divide-y divide-slate-100 border-t border-slate-200 bg-slate-50">
                     {group.sites.map((site, index) => {
                       const done = isIssued(group.code, siteJobKey(site));

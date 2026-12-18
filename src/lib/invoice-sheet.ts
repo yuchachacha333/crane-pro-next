@@ -225,10 +225,12 @@ export function fillInvoiceLayout(
 
 export const SUMITOMO_CUSTOMER_CODES = ['0204', '0232', '0488'];
 
-export function isSumitomoCustomer(code: string) {
+export function isSumitomoCustomer(code: string, name = '') {
   const value = String(code || '').trim();
-  if (!value) return false;
-  return SUMITOMO_CUSTOMER_CODES.some((item) => item === value || (Number(item) === Number(value) && /^\d+$/.test(value)));
+  if (value && SUMITOMO_CUSTOMER_CODES.some((item) => item === value || (Number(item) === Number(value) && /^\d+$/.test(value)))) {
+    return true;
+  }
+  return String(name || '').replace(/[\s\u3000]/g, '').includes('住友林業ホームエンジニアリング');
 }
 
 export type SumitomoLine = {

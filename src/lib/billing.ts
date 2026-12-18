@@ -1,3 +1,5 @@
+import { isSumitomoCustomer } from '@/lib/invoice-sheet';
+
 export function closeKeyOf(value: unknown): string {
   const text = String(value ?? '')
     .replace(/\.0$/, '')
@@ -14,6 +16,12 @@ export function closeKeyOf(value: unknown): string {
 /** 住友林業は締日がない。印刷済みの記録は、月ごとの締め期間ではなくこのキーで残す。 */
 export const SUMITOMO_PERIOD = '2000-01-01';
 export const SUMITOMO_CLOSE = 'open';
+
+/** 住友林業ホームエンジニアリングの請求締日。マスタが20日でも、画面では00日締めだけに出す。 */
+export function billingCloseKey(customer: { code?: string | null; name?: string | null; closing_day?: unknown }): string {
+  if (isSumitomoCustomer(String(customer.code ?? ''), String(customer.name ?? ''))) return '00';
+  return closeKeyOf(customer.closing_day);
+}
 
 export function closeLabel(key: string): string {
   if (key === 'end') return '末日締め';
