@@ -199,11 +199,9 @@ function siteAddress(job: PrintJob, sites: SiteHit[]) {
   return hit?.address || '';
 }
 
-function boardPrintNote(job: PrintJob) {
-  const notes = String(job.notes || '');
-  const request = String(job.request_notes || '').trim();
-  if (request && notes.trim() === request) return '';
-  return notes;
+function boardPrintNote() {
+  // 配車表の備考は、配車依頼書の備考を使わない。空欄のまま出す。
+  return '';
 }
 
 function customerNameOnForm(job: Pick<PrintJob, 'prime_contractor' | 'customer_name'>) {
@@ -779,7 +777,7 @@ function BoardPage({ layout, jobs, date }: { layout: SheetLayout; jobs: PrintJob
     machine: plainName(job.requested_model || (job.assigned_product !== '庸車' ? job.assigned_product : '')),
     who: plainName(job.operator_name || job.supplier_name || ''),
     time: clockLabel(job.entry_time),
-    note: plainName(boardPrintNote(job)),
+    note: plainName(boardPrintNote()),
     cancelled: job.is_cancelled,
   }));
   let fields: string[] = [];

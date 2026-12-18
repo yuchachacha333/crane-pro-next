@@ -103,7 +103,7 @@ export async function buildDispatchBook(label: string, jobs: ExportJob[]): Promi
       machineOf(job),
       whoOf(job),
       job.entry_time,
-      job.notes,
+      '',
     ];
     values.forEach((value, column) => {
       const cell = row.getCell(column + 1);

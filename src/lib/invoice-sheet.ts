@@ -339,6 +339,8 @@ export function fillSumitomoLayout(source: SheetLayout, lines: SumitomoLine[], h
   }
   net = Math.round(net);
   const tax = Math.round(net * 0.1);
+  // 合計請求金額は消費税を足した額。10％対象と明細の合計は税抜のまま。
+  const gross = net + tax;
   const firstLine = slots[0]?.index ?? layout.rows.length;
   const yen: SheetCell[] = [];
   const zeros: SheetCell[] = [];
@@ -352,7 +354,7 @@ export function fillSumitomoLayout(source: SheetLayout, lines: SumitomoLine[], h
   });
   const yenText = (value: number) => `¥${comma(value)}`;
   if (yen[0]) {
-    yen[0].text = `¥${comma(net)}-`;
+    yen[0].text = `¥${comma(gross)}-`;
     yen[0].align = 'right';
     yen[0].formula = false;
   }

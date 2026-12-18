@@ -5,7 +5,7 @@ import { Download, Pencil } from 'lucide-react';
 import AppSidebar from '@/components/app-sidebar';
 import InvoicePreview from '@/components/invoice-preview';
 import TemplateInvoice from '@/components/template-invoice';
-import { billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
+import { SUMITOMO_CLOSE, SUMITOMO_PERIOD, billingPeriod, closeKeyOf, closeLabel } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { gmailComposeUrl } from '@/lib/gmail-compose';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
@@ -63,6 +63,75 @@ type Group = {
 
 function money(value: number): string {
   return `¥${Math.round(value).toLocaleString('ja-JP')}`;
+}
+
+function sameCode(left: string, right: string) {
+  const a = left.trim();
+  const b = right.trim();
+  if (a === b) return true;
+  return /^\d+$/.test(a) && /^\d+$/.test(b) && Number(a) === Number(b);
+}
+
+function codeVariants(code: string) {
+  const text = code.trim();
+  const variants = new Set<string>([text]);
+  if (/^\d+$/.test(text)) {
+    variants.add(String(Number(text)));
+    variants.add(String(Number(text)).padStart(4, '0'));
+  }
+  return [...variants];
+}
+
+function workSpan(jobs: { work_date: string }[]) {
+  const dates = jobs.map((job) => job.work_date).filter(Boolean).sort();
+  if (!dates.length) return '';
+  const first = formatJapaneseMonthDay(dates[0]);
+  const last = formatJapaneseMonthDay(dates[dates.length - 1]);
+  return first === last ? first : `${first}〜${last}`;
+}
+
+const DISPATCH_COLUMNS =
+  'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, is_day_off, start_time, end_time, work_hours';
+
+function packByJobCode(rows: BillJob[], labelOf: (code: string) => { name: string; address: string } | undefined): Group[] {
+  const bucket = new Map<string, Group>();
+  for (const job of rows) {
+    const code = (job.customer_code || '').trim();
+    const party = labelOf(code);
+    const current = bucket.get(code) ?? {
+      code,
+      name: party?.name || job.customer_name || code,
+      address: party?.address || '',
+      jobs: [],
+      sites: [],
+      amount: 0,
+      missing: 0,
+    };
+    current.jobs.push(job);
+    current.amount += job.amount;
+    if (job.missing) current.missing += 1;
+    bucket.set(code, current);
+  }
+  const list = [...bucket.values()];
+  for (const group of list) {
+    const sites = new Map<string, SiteGroup>();
+    group.jobs.sort((a, b) => a.work_date.localeCompare(b.work_date) || (a.start_time || '').localeCompare(b.start_time || ''));
+    for (const job of group.jobs) {
+      const jobCode = String(job.client_job_code || '').trim();
+      const name = String(job.site_name || '').trim() || '現場未入力';
+      const key = jobCode || `未入力:${name}`;
+      const site = sites.get(key) ?? { name, jobCode, amount: 0, jobs: [] };
+      if (name && !site.name.split('、').includes(name)) {
+        site.name = site.jobs.length ? `${site.name}、${name}` : name;
+      }
+      site.jobs.push(job);
+      site.amount += job.amount;
+      sites.set(key, site);
+    }
+    group.sites = [...sites.values()].sort((a, b) => (a.jobCode || a.name).localeCompare(b.jobCode || b.name, 'ja'));
+  }
+  list.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  return list;
 }
 
 const CONFIRM_HINT = '確認OKを保存するには、Supabaseで supabase/invoice_confirmations.sql を実行してください';
@@ -173,9 +242,15 @@ export default function BillingClient() {
   const [confirmed, setConfirmed] = useState<Record<string, string>>({});
   const [lockedIds, setLockedIds] = useState<Set<string>>(new Set());
   const [onlyOpen, setOnlyOpen] = useState(false);
+  const [showPrinted, setShowPrinted] = useState(false);
+  const [sumitomoJobs, setSumitomoJobs] = useState<Job[]>([]);
+  const [sumitomoExtras, setSumitomoExtras] = useState<Record<string, ExtraRow[]>>({});
+  const [sumitomoAuto, setSumitomoAuto] = useState<Map<string, number>>(new Map());
+  const [sumitomoLoading, setSumitomoLoading] = useState(false);
   const [bundleLead, setBundleLead] = useState('');
   const [excelHelper, setExcelHelper] = useState<'unknown' | 'missing' | 'stale' | 'ready'>('unknown');
   const issueTarget = useRef<{ code: string; jobKey: string; jobIds: string[] } | null>(null);
+  const sumitomoIdRef = useRef<Set<string>>(new Set());
   const bundleRest = useRef<BundleStep[]>([]);
   const [bundleNext, setBundleNext] = useState<(() => void) | null>(null);
 
@@ -385,6 +460,168 @@ export default function BillingClient() {
     };
   }, [companyId, anchor, close]);
 
+  // 住友林業は締日がない。印刷していない配車を、月をまたいで工事ごとに集める。
+  useEffect(() => {
+    if (!companyId) return;
+    const codes = [...new Set(customers.filter((customer) => isSumitomoCustomer(customer.code)).flatMap((customer) => codeVariants(customer.code)))];
+    if (codes.length === 0) {
+      sumitomoIdRef.current = new Set();
+      setSumitomoJobs([]);
+      setSumitomoExtras({});
+      setSumitomoLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSumitomoLoading(true);
+    const loadPage = async (fields: string, from: number) => {
+      const pageSize = 1000;
+      return supabase
+        .from('dispatches')
+        .select(fields)
+        .eq('company_id', companyId)
+        .in('customer_code', codes)
+        .order('work_date', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + pageSize - 1);
+    };
+    void (async () => {
+      let fields = DISPATCH_COLUMNS;
+      const rows: Job[] = [];
+      for (let from = 0; ; from += 1000) {
+        let result = await loadPage(fields, from);
+        if (result.error && /invoice_note/i.test(result.error.message)) {
+          fields = fields.replace(', invoice_note', '');
+          result = await loadPage(fields, from);
+        }
+        if (result.error && /client_job_code/i.test(result.error.message)) {
+          fields = fields.replace(', client_job_code', '');
+          result = await loadPage(fields, from);
+        }
+        if (result.error && /contact_name/i.test(result.error.message)) {
+          fields = fields.replace(', contact_name', '');
+          result = await loadPage(fields, from);
+        }
+        if (cancelled) return;
+        if (result.error) {
+          setSumitomoLoading(false);
+          setError(result.error.message);
+          return;
+        }
+        const batch = (result.data ?? []) as unknown as Job[];
+        rows.push(...batch);
+        if (batch.length < 1000) break;
+      }
+      const extraMap: Record<string, ExtraRow[]> = {};
+      const ids = rows.map((row) => row.id);
+      for (let index = 0; index < ids.length; index += 100) {
+        const slice = ids.slice(index, index + 100);
+        const extraRes = await supabase
+          .from('dispatch_extras')
+          .select('id, dispatch_id, item_name, quantity, unit, unit_price, amount, sort_order')
+          .in('dispatch_id', slice)
+          .order('sort_order', { ascending: true });
+        for (const line of extraRes.data ?? []) {
+          const id = String(line.dispatch_id);
+          const quantity = Number(line.quantity ?? 1);
+          const unitPrice = Number(line.unit_price ?? 0);
+          const amount = line.amount != null ? Number(line.amount) : quantity * unitPrice;
+          if (!amount && !line.item_name) continue;
+          (extraMap[id] ??= []).push({
+            id: line.id ? String(line.id) : undefined,
+            name: String(line.item_name || '付帯'),
+            quantity,
+            unit: String(line.unit || ''),
+            unit_price: unitPrice,
+            amount,
+          });
+        }
+      }
+      const locked = new Set<string>();
+      let lockFailed = false;
+      for (let index = 0; index < ids.length; index += 100) {
+        const slice = ids.slice(index, index + 100);
+        const lockRes = await supabase.from('dispatch_invoice_locks').select('dispatch_id').eq('company_id', companyId).in('dispatch_id', slice);
+        if (lockRes.error) {
+          lockFailed = true;
+          break;
+        }
+        for (const row of lockRes.data ?? []) locked.add(String(row.dispatch_id));
+      }
+      const auto = await rememberedUnitPrices(
+        companyId,
+        rows
+          .filter((row) => !row.is_cancelled && !row.is_day_off && !locked.has(row.id) && finitePrice(row.unit_price) == null)
+          .map((row) => ({
+            customerCode: String(row.customer_code || ''),
+            customerName: String(row.customer_name || ''),
+            model: String(row.requested_model || ''),
+            shift: String(row.shift_type || ''),
+          }))
+      );
+      const issueRes = await supabase
+        .from('invoice_issues')
+        .select('customer_code, job_key, kind, issued_at')
+        .eq('company_id', companyId)
+        .eq('period_start', SUMITOMO_PERIOD)
+        .eq('close_key', SUMITOMO_CLOSE);
+      const confirmRes = await supabase
+        .from('invoice_confirmations')
+        .select('customer_code, job_key, confirmed_at')
+        .eq('company_id', companyId)
+        .eq('period_start', SUMITOMO_PERIOD)
+        .eq('close_key', SUMITOMO_CLOSE);
+      if (cancelled) return;
+      sumitomoIdRef.current = new Set(ids);
+      setSumitomoJobs(rows);
+      setSumitomoExtras(extraMap);
+      setSumitomoAuto(auto);
+      if (lockFailed) {
+        setError('印刷済みの記録を読み込めませんでした。一覧を開き直してください。');
+      } else {
+        setLockedIds((current) => {
+          const next = new Set(current);
+          for (const id of ids) {
+            if (locked.has(id)) next.add(id);
+            else next.delete(id);
+          }
+          return next;
+        });
+      }
+      if (!issueRes.error) {
+        setIssues((current) => {
+          const next = { ...current };
+          for (const key of Object.keys(next)) {
+            if (isSumitomoCustomer(key.split('|')[0] || '')) delete next[key];
+          }
+          for (const row of issueRes.data ?? []) {
+            const key = `${String(row.customer_code || '')}|${String(row.job_key || '')}`;
+            const entry = { ...(next[key] ?? {}) };
+            const kind: 'print' | 'mail' | '' = row.kind === 'print' ? 'print' : row.kind === 'mail' ? 'mail' : '';
+            if (kind) entry[kind] = String(row.issued_at || '');
+            next[key] = entry;
+          }
+          return next;
+        });
+      }
+      if (!confirmRes.error) {
+        setConfirmed((current) => {
+          const next = { ...current };
+          for (const key of Object.keys(next)) {
+            if (isSumitomoCustomer(key.split('|')[0] || '')) delete next[key];
+          }
+          for (const row of confirmRes.data ?? []) {
+            next[`${String(row.customer_code || '')}|${String(row.job_key || '')}`] = String(row.confirmed_at || '');
+          }
+          return next;
+        });
+      }
+      setSumitomoLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, customers]);
+
   const closeByCode = useMemo(() => {
     const map = new Map<string, string>();
     for (const customer of customers) map.set(customer.code, closeKeyOf(customer.closing_day));
@@ -411,6 +648,8 @@ export default function BillingClient() {
     for (const job of jobs) {
       if (job.is_cancelled || job.is_day_off) continue;
       const code = (job.customer_code || '').trim();
+      // 住友林業は締日で切らない。未印刷の工事として別枠に出す。
+      if (isSumitomoCustomer(code)) continue;
       const key = code ? closeByCode.get(code) || '' : '';
       if (key !== close) {
         skippedCount += 1;
@@ -458,7 +697,34 @@ export default function BillingClient() {
   }, [jobs, extras, close, closeByCode, nameByCode, addressByCode, models, autoPrices]);
 
   const total = groups.reduce((sum, group) => sum + group.amount, 0);
-  const selected = detail ? groups.find((group) => group.code === detail.code) : undefined;
+
+  const sumitomoLists = useMemo(() => {
+    const labelOf = (code: string) => {
+      const party = customers.find((customer) => sameCode(customer.code, code));
+      if (!party) return undefined;
+      return { name: party.name, address: [party.address1, party.address2].filter(Boolean).join(' ') };
+    };
+    const priceOf = (job: Job): BillJob => {
+      const extraLines = sumitomoExtras[job.id] ?? [];
+      const extraTotal = extraLines.reduce((sum, line) => sum + line.amount, 0);
+      const price = priced(job, extraTotal, models, sumitomoAuto);
+      return { ...job, amount: price.amount, missing: price.missing, base: price.base, extraLines, extraTotal };
+    };
+    const openRows: BillJob[] = [];
+    const printedRows: BillJob[] = [];
+    for (const job of sumitomoJobs) {
+      if (job.is_cancelled || job.is_day_off) continue;
+      if (!isSumitomoCustomer(job.customer_code || '')) continue;
+      const row = priceOf(job);
+      if (lockedIds.has(job.id)) printedRows.push(row);
+      else openRows.push(row);
+    }
+    return { open: packByJobCode(openRows, labelOf), printed: packByJobCode(printedRows, labelOf) };
+  }, [sumitomoJobs, sumitomoExtras, sumitomoAuto, models, customers, lockedIds]);
+
+  const selected = detail
+    ? groups.find((group) => sameCode(group.code, detail.code)) || sumitomoLists.open.find((group) => sameCode(group.code, detail.code))
+    : undefined;
 
   function toNumber(raw: string): number | null | undefined {
     const text = raw.trim().replace(/,/g, '');
@@ -596,12 +862,20 @@ export default function BillingClient() {
         const next: Record<string, { print?: string; mail?: string }> = {};
         if (!issueError) {
           for (const row of data ?? []) {
-            const key = issueKey(String(row.customer_code || ''), String(row.job_key || ''));
+            const code = String(row.customer_code || '');
+            if (isSumitomoCustomer(code)) continue;
+            const key = issueKey(code, String(row.job_key || ''));
             const entry = (next[key] ??= {});
             if (row.kind === 'print' || row.kind === 'mail') entry[row.kind as 'print' | 'mail'] = String(row.issued_at || '');
           }
         }
-        setIssues(next);
+        setIssues((current) => {
+          const kept: Record<string, { print?: string; mail?: string }> = {};
+          for (const [key, value] of Object.entries(current)) {
+            if (isSumitomoCustomer(key.split('|')[0] || '')) kept[key] = value;
+          }
+          return { ...next, ...kept };
+        });
       });
     supabase
       .from('invoice_confirmations')
@@ -613,9 +887,17 @@ export default function BillingClient() {
         if (cancelled || confirmError) return;
         const next: Record<string, string> = {};
         for (const row of data ?? []) {
-          next[issueKey(String(row.customer_code || ''), String(row.job_key || ''))] = String(row.confirmed_at || '');
+          const code = String(row.customer_code || '');
+          if (isSumitomoCustomer(code)) continue;
+          next[issueKey(code, String(row.job_key || ''))] = String(row.confirmed_at || '');
         }
-        setConfirmed(next);
+        setConfirmed((current) => {
+          const kept: Record<string, string> = {};
+          for (const [key, value] of Object.entries(current)) {
+            if (isSumitomoCustomer(key.split('|')[0] || '')) kept[key] = value;
+          }
+          return { ...next, ...kept };
+        });
       });
     return () => {
       cancelled = true;
@@ -625,7 +907,11 @@ export default function BillingClient() {
 
   useEffect(() => {
     if (!companyId || jobs.length === 0) {
-      setLockedIds(new Set());
+      setLockedIds((current) => {
+        const next = new Set<string>();
+        for (const id of current) if (sumitomoIdRef.current.has(id)) next.add(id);
+        return next;
+      });
       return;
     }
     let cancelled = false;
@@ -642,24 +928,38 @@ export default function BillingClient() {
         if (cancelled || lockError) return;
         for (const row of data ?? []) locked.add(String(row.dispatch_id));
       }
-      if (!cancelled) setLockedIds(locked);
+      if (cancelled) return;
+      setLockedIds((current) => {
+        const next = new Set<string>();
+        for (const id of current) if (sumitomoIdRef.current.has(id)) next.add(id);
+        for (const id of locked) if (!sumitomoIdRef.current.has(id)) next.add(id);
+        return next;
+      });
     })();
     return () => {
       cancelled = true;
     };
   }, [companyId, jobs]);
 
+  function recordScope(code: string) {
+    if (isSumitomoCustomer(code)) return { periodStart: SUMITOMO_PERIOD, closeKey: SUMITOMO_CLOSE };
+    if (!period) return null;
+    return { periodStart: period.start, closeKey: close };
+  }
+
   async function markIssued(kind: 'print' | 'mail') {
     const target = issueTarget.current;
-    if (!target || !period || !companyId) return;
+    const scope = target ? recordScope(target.code) : null;
+    if (!target || !scope || !companyId) return;
     const now = new Date().toISOString();
     const key = issueKey(target.code, target.jobKey);
+    const sumitomo = isSumitomoCustomer(target.code);
     setIssues((current) => ({ ...current, [key]: { ...current[key], [kind]: now } }));
     const { error: markError } = await supabase.from('invoice_issues').upsert(
       {
         company_id: companyId,
-        period_start: period.start,
-        close_key: close,
+        period_start: scope.periodStart,
+        close_key: scope.closeKey,
         customer_code: target.code,
         job_key: target.jobKey,
         kind,
@@ -675,8 +975,8 @@ export default function BillingClient() {
     const rows = target.jobIds.map((id) => ({
       company_id: companyId,
       dispatch_id: id,
-      period_start: period.start,
-      close_key: close,
+      period_start: scope.periodStart,
+      close_key: scope.closeKey,
       customer_code: target.code,
       job_key: target.jobKey,
       locked_at: now,
@@ -687,6 +987,25 @@ export default function BillingClient() {
       return;
     }
     setLockedIds((current) => new Set([...current, ...target.jobIds]));
+    if (sumitomo) {
+      await supabase
+        .from('invoice_confirmations')
+        .delete()
+        .eq('company_id', companyId)
+        .eq('period_start', scope.periodStart)
+        .eq('close_key', scope.closeKey)
+        .eq('customer_code', target.code)
+        .eq('job_key', target.jobKey);
+      setConfirmed((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      if (bundleRest.current.length === 0) {
+        setNotice('請求書を出しました。印刷済みにしたので、この工事は次の一覧から外れます。');
+      }
+      return;
+    }
     if (bundleRest.current.length === 0) {
       setNotice('請求書を出しました。この配車はロックしたので、直すときは「ロックを外す」を押してください。');
     }
@@ -735,7 +1054,9 @@ export default function BillingClient() {
     return {
       unitCount: units.length,
       confirmedCount: units.filter((unit) => confirmed[issueKey(group.code, unit.jobKey)]).length,
-      issuedCount: units.filter((unit) => isIssued(group.code, unit.jobKey)).length,
+      issuedCount: units.filter((unit) =>
+        isSumitomoCustomer(group.code) ? unit.jobIds.length > 0 && unit.jobIds.every((id) => lockedIds.has(id)) : isIssued(group.code, unit.jobKey)
+      ).length,
     };
   }
 
@@ -754,7 +1075,8 @@ export default function BillingClient() {
   }
 
   async function toggleConfirm(group: Group, unit: OutputUnit) {
-    if (!period || !companyId || unitLocked(unit)) return;
+    const scope = recordScope(group.code);
+    if (!scope || !companyId || unitLocked(unit)) return;
     const key = issueKey(group.code, unit.jobKey);
     const on = !confirmed[key];
     setConfirmed((current) => {
@@ -767,8 +1089,8 @@ export default function BillingClient() {
       const { error: confirmError } = await supabase.from('invoice_confirmations').upsert(
         {
           company_id: companyId,
-          period_start: period.start,
-          close_key: close,
+          period_start: scope.periodStart,
+          close_key: scope.closeKey,
           customer_code: group.code,
           job_key: unit.jobKey,
           confirmed_at: new Date().toISOString(),
@@ -789,8 +1111,8 @@ export default function BillingClient() {
       .from('invoice_confirmations')
       .delete()
       .eq('company_id', companyId)
-      .eq('period_start', period.start)
-      .eq('close_key', close)
+      .eq('period_start', scope.periodStart)
+      .eq('close_key', scope.closeKey)
       .eq('customer_code', group.code)
       .eq('job_key', unit.jobKey);
     if (confirmError) {
@@ -799,7 +1121,8 @@ export default function BillingClient() {
   }
 
   async function unlockGroup(group: Group) {
-    if (!period || !companyId) return;
+    const scope = recordScope(group.code);
+    if (!scope || !companyId) return;
     if (!window.confirm('この得意先のロックを外します。直したあとは、もう一度確認OKを付けてから請求書を出してください。')) return;
     const ids = group.jobs.map((job) => job.id);
     const { error: lockError } = await supabase.from('dispatch_invoice_locks').delete().eq('company_id', companyId).in('dispatch_id', ids);
@@ -811,8 +1134,8 @@ export default function BillingClient() {
       .from('invoice_confirmations')
       .delete()
       .eq('company_id', companyId)
-      .eq('period_start', period.start)
-      .eq('close_key', close)
+      .eq('period_start', scope.periodStart)
+      .eq('close_key', scope.closeKey)
       .eq('customer_code', group.code);
     if (confirmError) {
       setError(/invoice_confirmations|schema cache/i.test(confirmError.message) ? CONFIRM_HINT : confirmError.message);
@@ -828,6 +1151,108 @@ export default function BillingClient() {
       return next;
     });
     setNotice('ロックを外しました。直したあとは、確認OKを付けてから請求書を出してください。');
+  }
+
+  async function setSumitomoPrinted(group: Group, site: SiteGroup, printed: boolean) {
+    if (!companyId) return;
+    const jobIds = site.jobs.map((job) => job.id);
+    if (jobIds.length === 0) return;
+    const jobKey = siteJobKey(site);
+    const key = issueKey(group.code, jobKey);
+    if (!printed) {
+      if (!window.confirm('印刷済みを外すと、この工事がもう一度一覧に出ます。')) return;
+      const { error: lockError } = await supabase.from('dispatch_invoice_locks').delete().eq('company_id', companyId).in('dispatch_id', jobIds);
+      if (lockError) {
+        setError(/dispatch_invoice_locks|schema cache/i.test(lockError.message) ? CONFIRM_HINT : lockError.message);
+        return;
+      }
+      await supabase
+        .from('invoice_issues')
+        .delete()
+        .eq('company_id', companyId)
+        .eq('period_start', SUMITOMO_PERIOD)
+        .eq('close_key', SUMITOMO_CLOSE)
+        .eq('customer_code', group.code)
+        .eq('job_key', jobKey)
+        .eq('kind', 'print');
+      setLockedIds((current) => {
+        const next = new Set(current);
+        for (const id of jobIds) next.delete(id);
+        return next;
+      });
+      setIssues((current) => {
+        const next = { ...current };
+        const entry = { ...(next[key] ?? {}) };
+        delete entry.print;
+        if (!entry.mail) delete next[key];
+        else next[key] = entry;
+        return next;
+      });
+      setNotice('印刷済みを外しました。この工事は一覧に戻ります。');
+      return;
+    }
+    const now = new Date().toISOString();
+    const rows = jobIds.map((id) => ({
+      company_id: companyId,
+      dispatch_id: id,
+      period_start: SUMITOMO_PERIOD,
+      close_key: SUMITOMO_CLOSE,
+      customer_code: group.code,
+      job_key: jobKey,
+      locked_at: now,
+    }));
+    for (let index = 0; index < rows.length; index += 100) {
+      const { error: lockError } = await supabase
+        .from('dispatch_invoice_locks')
+        .upsert(rows.slice(index, index + 100), { onConflict: 'company_id,dispatch_id' });
+      if (lockError) {
+        setError(/dispatch_invoice_locks|schema cache/i.test(lockError.message) ? CONFIRM_HINT : `印刷済みを保存できませんでした: ${lockError.message}`);
+        return;
+      }
+    }
+    const { error: markError } = await supabase.from('invoice_issues').upsert(
+      {
+        company_id: companyId,
+        period_start: SUMITOMO_PERIOD,
+        close_key: SUMITOMO_CLOSE,
+        customer_code: group.code,
+        job_key: jobKey,
+        kind: 'print',
+        issued_at: now,
+      },
+      { onConflict: 'company_id,period_start,close_key,customer_code,job_key,kind' }
+    );
+    if (markError) {
+      setError(`印刷済みを保存できませんでした: ${markError.message}`);
+      return;
+    }
+    await supabase
+      .from('invoice_confirmations')
+      .delete()
+      .eq('company_id', companyId)
+      .eq('period_start', SUMITOMO_PERIOD)
+      .eq('close_key', SUMITOMO_CLOSE)
+      .eq('customer_code', group.code)
+      .eq('job_key', jobKey);
+    setLockedIds((current) => new Set([...current, ...jobIds]));
+    setIssues((current) => ({ ...current, [key]: { ...current[key], print: now } }));
+    setConfirmed((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+    setNotice('印刷済みにしました。この工事は次の一覧から外れます。');
+  }
+
+  function printedBox(group: Group, site: SiteGroup, checked: boolean) {
+    return (
+      <label
+        className={`mr-3 inline-flex h-8 items-center gap-2 rounded-lg border px-2 text-xs font-black ${checked ? 'border-slate-500 bg-slate-200 text-slate-800' : 'border-slate-400 bg-white text-slate-900'}`}
+      >
+        <input type="checkbox" className="h-4 w-4" checked={checked} onChange={() => void setSumitomoPrinted(group, site, !checked)} />
+        印刷済み
+      </label>
+    );
   }
 
   function rememberTarget(group: Group, unit: OutputUnit) {
@@ -875,7 +1300,9 @@ export default function BillingClient() {
       return;
     }
     const units = unitsOf(group);
-    const pending = units.filter((unit) => !isIssued(group.code, unit.jobKey));
+    const pending = units.filter((unit) =>
+      isSumitomoCustomer(group.code) ? !unit.jobIds.every((id) => lockedIds.has(id)) : !isIssued(group.code, unit.jobKey)
+    );
     const chosen = pending.length ? pending : units;
     const steps: BundleStep[] = chosen.map((unit, index) => ({
       group,
@@ -1025,7 +1452,7 @@ export default function BillingClient() {
 
   function sumitomoOutputButton(group: Group, site: SiteGroup, index: number) {
     if (!isSumitomoCustomer(group.code) || !unitIsConfirmed(group, unitFor(group, site))) return null;
-    const done = isIssued(group.code, siteJobKey(site));
+    const done = site.jobs.length > 0 && site.jobs.every((job) => lockedIds.has(job.id));
     return (
       <button
         type="button"
@@ -1253,8 +1680,10 @@ export default function BillingClient() {
       return;
     }
     issueTarget.current = { code: group.code, jobKey: unit?.jobKey ?? siteJobKey(site), jobIds: unit?.jobIds ?? site.jobs.map((job) => job.id) };
-    const party = customers.find((customer) => customer.code === group.code);
-    const month = (anchor || '').slice(0, 7).replace('-', '');
+    const party = customers.find((customer) => sameCode(customer.code, group.code));
+    const latest = [...site.jobs].map((job) => job.work_date).sort().at(-1) || anchor || '';
+    const month = latest.slice(0, 7).replace('-', '');
+    const contactKey = Object.keys(contactNames).find((key) => sameCode(key, group.code)) || group.code;
     const lines: SumitomoLine[] = site.jobs.flatMap((job) => {
       const unpriced = job.base == null;
       const main: SumitomoLine = {
@@ -1286,7 +1715,7 @@ export default function BillingClient() {
       closeDate: period?.end || '',
       lines: [],
       sumitomo: {
-        contact: pickContact(site.jobs) || (contactNames[group.code] || [])[0] || '',
+        contact: pickContact(site.jobs) || (contactNames[contactKey] || [])[0] || '',
         quoteNo: `${month}-${String(index + 1).padStart(2, '0')}`,
         jobCode: site.jobCode,
         lines,
@@ -1296,8 +1725,10 @@ export default function BillingClient() {
 
   // 請求明細の1件分（本体の行＋付帯売上の行）
   function siteHeading(site: SiteGroup) {
-    if (site.jobCode) return `工事コード ${site.jobCode}　${site.name}`;
-    if (isSumitomoCustomer(detail?.code || '')) return `工事コード未入力　${site.name}`;
+    const span = isSumitomoCustomer(detail?.code || '') ? workSpan(site.jobs) : '';
+    const withSpan = (text: string) => (span ? `${text}　${span}` : text);
+    if (site.jobCode) return withSpan(`工事コード ${site.jobCode}　${site.name}`);
+    if (isSumitomoCustomer(detail?.code || '')) return withSpan(`工事コード未入力　${site.name}`);
     const codes = [...new Set(site.jobs.map((job) => String(job.client_job_code || '').trim()).filter(Boolean))];
     return codes.length ? `現場：${site.name}　${codes.join('、')}` : `現場：${site.name}`;
   }
@@ -1472,9 +1903,100 @@ export default function BillingClient() {
         {notice && <p className="mb-4 text-sm font-bold text-teal-800">{notice}</p>}
         {loading && <p className="text-sm font-bold text-slate-500">集計しています...</p>}
 
-        {!loading && groups.length === 0 && (
+        {!loading && groups.length === 0 && !selected && (
           <section className="bg-white border border-slate-200 rounded-2xl p-6 text-sm font-bold text-slate-500">
             この締め期間に、締日が一致する配車はありません。配車ボードで入力した行が対象です。
+          </section>
+        )}
+
+        {!selected && customers.some((customer) => isSumitomoCustomer(customer.code)) && (
+          <section className="mb-6 overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-sm">
+            <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-black">住友林業ホームエンジニアリング</h2>
+                  <p className="mt-1 max-w-3xl text-sm font-bold leading-relaxed text-slate-600">
+                    締め日はありません。印刷していない工事は、月をまたいでもここに残ります。印刷済みにすると、その工事は次から出てきません。
+                  </p>
+                </div>
+                <label className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold">
+                  <input type="checkbox" checked={showPrinted} onChange={(event) => setShowPrinted(event.target.checked)} className="h-4 w-4" />
+                  印刷済みも表示
+                </label>
+              </div>
+              <p className="mt-2 text-sm font-extrabold text-slate-700">
+                未印刷 {sumitomoLists.open.reduce((sum, group) => sum + group.sites.length, 0)}工事　合計{' '}
+                {money(sumitomoLists.open.reduce((sum, group) => sum + group.amount, 0))}
+              </p>
+            </div>
+            {sumitomoLoading && <p className="px-4 py-3 text-sm font-bold text-slate-500">集計しています...</p>}
+            {!sumitomoLoading && sumitomoLists.open.every((group) => group.sites.length === 0) && (
+              <p className="px-4 py-4 text-sm font-bold text-slate-600">印刷していない工事はありません。</p>
+            )}
+            {sumitomoLists.open.map((group) => (
+              <div key={group.code} className="border-t border-slate-200">
+                <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                  <div className="min-w-0 flex-1 basis-56">
+                    <div className="text-lg font-black leading-tight">{group.name}</div>
+                    <div className="mt-1 text-sm font-bold text-slate-600">
+                      {group.jobs.length}件　{group.sites.length}工事　
+                      <span className="font-black text-slate-900">{amountLabel(group)}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDetail({ code: group.code, mode: 'site' })}
+                    className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-sm font-extrabold text-slate-800"
+                  >
+                    工事別の請求明細
+                  </button>
+                  {outputControls(group, false)}
+                </div>
+                <ul className="divide-y divide-slate-100 border-t border-slate-100 bg-white">
+                  {group.sites.map((site, index) => (
+                    <li key={`${site.jobCode}:${site.name}:${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+                      {printedBox(group, site, false)}
+                      <span
+                        className={`w-28 shrink-0 rounded-md px-2 py-1 text-center text-xs font-black tabular-nums ${site.jobCode ? 'bg-slate-800 text-white' : 'bg-amber-100 text-amber-900'}`}
+                      >
+                        {site.jobCode || 'コード未入力'}
+                      </span>
+                      <span className="min-w-0 flex-1 basis-44 text-sm font-bold text-slate-900">{site.name}</span>
+                      <span className="text-xs font-bold text-slate-500">{workSpan(site.jobs)}</span>
+                      <span className="w-24 shrink-0 text-right text-sm font-black tabular-nums text-slate-900">{money(site.amount)}</span>
+                      <span className={`shrink-0 text-xs font-black ${confirmed[issueKey(group.code, siteJobKey(site))] ? 'text-teal-800' : 'text-amber-800'}`}>
+                        {confirmed[issueKey(group.code, siteJobKey(site))] ? '確認OK' : '未確認'}
+                      </span>
+                      {sumitomoOutputButton(group, site, index)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {showPrinted && (
+              <div className="border-t border-slate-200 bg-slate-50">
+                <p className="px-4 pt-3 text-xs font-black text-slate-500">印刷済みの工事</p>
+                {sumitomoLists.printed.every((group) => group.sites.length === 0) ? (
+                  <p className="px-4 py-3 text-sm font-bold text-slate-600">印刷済みの工事はありません。</p>
+                ) : (
+                  sumitomoLists.printed.map((group) => (
+                    <ul key={group.code} className="divide-y divide-slate-200">
+                      {group.sites.map((site, index) => (
+                        <li key={`${site.jobCode}:${site.name}:${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+                          {printedBox(group, site, true)}
+                          <span className="w-28 shrink-0 rounded-md bg-slate-500 px-2 py-1 text-center text-xs font-black tabular-nums text-white">
+                            {site.jobCode || 'コード未入力'}
+                          </span>
+                          <span className="min-w-0 flex-1 basis-44 text-sm font-bold text-slate-700">{site.name}</span>
+                          <span className="text-xs font-bold text-slate-500">{workSpan(site.jobs)}</span>
+                          <span className="w-24 shrink-0 text-right text-sm font-black tabular-nums text-slate-700">{money(site.amount)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ))
+                )}
+              </div>
+            )}
           </section>
         )}
 
@@ -1484,7 +2006,7 @@ export default function BillingClient() {
               {bySite(selected) ? (
                 <p className="text-xs font-bold text-slate-600">
                   {isSumitomoCustomer(selected.code)
-                    ? '確認OKを付けた工事から出せます。全部付くと、まとめて出せます。'
+                    ? '確認OKを付けた工事から出せます。印刷済みにすると、その工事は次から出てきません。月をまたいだ分も、印刷するまで残ります。'
                     : '確認OKを付けた現場から出せます。全部付くと、まとめて出せます。'}
                 </p>
               ) : detail?.mode === 'site' ? (
@@ -1529,12 +2051,15 @@ export default function BillingClient() {
                         <React.Fragment key={`${site.jobCode}:${site.name}:${index}`}>
                           <tr className="border-t-2 border-slate-300 bg-slate-100">
                             <td colSpan={8} className="px-3 py-2 font-black">
+                              {isSumitomoCustomer(selected.code) ? printedBox(selected, site, false) : null}
                               {bySite(selected) || detail?.mode === 'site' ? confirmControl(selected, siteUnit(selected, site, index)) : null}
                               {siteOutputButtons(selected, site)}
                               {sumitomoOutputButton(selected, site, index)}
                               {detail?.mode === 'site' ? plainSiteOutput(selected, site) : null}
                               {siteHeading(site)}
-                              {bySite(selected) || detail?.mode === 'site' ? <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span> : null}
+                              {(bySite(selected) || detail?.mode === 'site') && !isSumitomoCustomer(selected.code) ? (
+                                <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span>
+                              ) : null}
                             </td>
                             <td className="px-3 py-2 text-right whitespace-nowrap font-black">小計 {money(site.amount)}</td>
                             <td className="sticky right-0 bg-slate-100" />

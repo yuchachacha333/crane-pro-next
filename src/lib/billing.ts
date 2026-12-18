@@ -11,6 +11,10 @@ export function closeKeyOf(value: unknown): string {
   return String(Math.round(number));
 }
 
+/** 住友林業は締日がない。印刷済みの記録は、月ごとの締め期間ではなくこのキーで残す。 */
+export const SUMITOMO_PERIOD = '2000-01-01';
+export const SUMITOMO_CLOSE = 'open';
+
 export function closeLabel(key: string): string {
   if (key === 'end') return '末日締め';
   if (key === '00') return '00日締め';
