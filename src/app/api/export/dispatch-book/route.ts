@@ -1,6 +1,7 @@
 import { connection } from 'next/server';
 import { activeJobs, buildDispatchBook, buildInstructionBook, type ExportJob } from '@/lib/dispatch-export';
-import { getDefaultCompanyId, supabase } from '@/lib/supabase';
+import { getDefaultCompanyId } from '@/lib/supabase';
+import { createServerSupabase } from '@/lib/supabase-server';
 import { formatJapaneseMonthDay, getRokuyo, getWeekday } from '@/lib/crane-utils';
 
 function asJob(row: Record<string, unknown>): ExportJob {
@@ -39,8 +40,9 @@ export async function GET(request: Request) {
     return Response.json({ error: '出力の種類が不正です' }, { status: 400 });
   }
 
-  const companyId = await getDefaultCompanyId();
-  let query = supabase.from('dispatches').select('*').eq('company_id', companyId).eq('work_date', date);
+  const db = await createServerSupabase();
+  const companyId = await getDefaultCompanyId(db);
+  let query = db.from('dispatches').select('*').eq('company_id', companyId).eq('work_date', date);
   if (id) query = query.eq('id', id);
   const { data, error } = await query;
   if (error) return Response.json({ error: error.message }, { status: 500 });

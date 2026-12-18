@@ -1,4 +1,6 @@
 -- 配車行へのPDF添付。Supabase の SQL Editor で1回実行してください。
+-- このファイルの storage ポリシーは anon にも添付の読み書きを許します。
+-- ログイン後に添付を閉じるときは supabase/require_login.sql を実行してください。
 
 create table if not exists public.dispatch_attachments (
   id uuid primary key default gen_random_uuid(),

@@ -1,8 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import { connection } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { IMPORT_CHUNK_SIZE, importOrder, parseMasterFile, type TableName } from '@/lib/master-import';
-import { getDefaultCompanyId, supabase } from '@/lib/supabase';
+import { getDefaultCompanyId } from '@/lib/supabase';
+import { createServerSupabase } from '@/lib/supabase-server';
 
 const TABLE_LABEL: Record<TableName, string> = {
   customers: '取引先マスタ',
@@ -27,7 +29,7 @@ function isFatal(message: string): boolean {
 
 function explainError(table: TableName, message: string): string {
   if (isGrantError(message)) {
-    return `${TABLE_LABEL[table]}は画面の一覧には出ますが、Supabase が書き込みを拒否しているためテーブルには入りません。下の SQL を SQL Editor で実行してから、もう一度取り込んでください。`;
+    return `${TABLE_LABEL[table]}へ書き込めません。ログインしているか、Supabase で supabase/require_login.sql を実行済みか確認してください。`;
   }
   if (isConflictError(message)) {
     return `${TABLE_LABEL[table]}を同じコードで更新する一意制約がなく、追加にも失敗しました。下の SQL を実行してから、もう一度取り込んでください。`;
@@ -37,7 +39,7 @@ function explainError(table: TableName, message: string): string {
 
 function accessSql(): string {
   try {
-    return fs.readFileSync(path.join(process.cwd(), 'supabase', 'enable_master_access.sql'), 'utf8');
+    return fs.readFileSync(path.join(process.cwd(), 'supabase', 'require_login.sql'), 'utf8');
   } catch {
     return '';
   }
@@ -51,16 +53,17 @@ function rowLabel(row: Record<string, unknown>): string {
 
 async function saveRows(
   table: TableName,
-  rows: Record<string, unknown>[]
+  rows: Record<string, unknown>[],
+  db: SupabaseClient
 ): Promise<{ saved: number; errors: string[]; fatal: boolean }> {
   if (rows.length === 0) return { saved: 0, errors: [], fatal: false };
 
-  const upserted = await supabase.from(table).upsert(rows, { onConflict: 'company_id,code' }).select('id');
+  const upserted = await db.from(table).upsert(rows, { onConflict: 'company_id,code' }).select('id');
   let error = upserted.error;
   let data = upserted.data;
 
   if (error && isConflictError(error.message)) {
-    const inserted = await supabase.from(table).insert(rows).select('id');
+    const inserted = await db.from(table).insert(rows).select('id');
     error = inserted.error;
     data = inserted.data;
   }
@@ -73,9 +76,9 @@ async function saveRows(
   }
 
   const mid = Math.floor(rows.length / 2);
-  const left = await saveRows(table, rows.slice(0, mid));
+  const left = await saveRows(table, rows.slice(0, mid), db);
   if (left.fatal) return left;
-  const right = await saveRows(table, rows.slice(mid));
+  const right = await saveRows(table, rows.slice(mid), db);
   return {
     saved: left.saved + right.saved,
     errors: [...left.errors, ...right.errors].slice(0, 8),
@@ -100,9 +103,10 @@ export async function POST(request: Request) {
     return Response.json({ error: '取り込むマスタを1つ以上選んでください' }, { status: 400 });
   }
 
+  const db = await createServerSupabase();
   let companyId = '';
   try {
-    companyId = await getDefaultCompanyId();
+    companyId = await getDefaultCompanyId(db);
   } catch (error) {
     const message = error instanceof Error ? error.message : '会社IDを取得できません';
     return Response.json({ needsGrant: true, error: message, results: [] }, { status: 403 });
@@ -154,7 +158,7 @@ export async function POST(request: Request) {
 
     for (let index = 0; index < payload.length; index += IMPORT_CHUNK_SIZE) {
       const chunk = payload.slice(index, index + IMPORT_CHUNK_SIZE);
-      const outcome = await saveRows(table, chunk);
+      const outcome = await saveRows(table, chunk, db);
       saved += outcome.saved;
       errors.push(...outcome.errors);
       if (outcome.fatal) {

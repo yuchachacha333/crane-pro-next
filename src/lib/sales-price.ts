@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 
 export type ModelPrice = {
@@ -89,13 +90,14 @@ export async function latestUnitPrice(
   customerName: string,
   modelName: string,
   shift: string,
-  excludeId?: string
+  excludeId?: string,
+  db: SupabaseClient = supabase
 ): Promise<number | null> {
   const model = modelName.trim();
   const code = customerCode.trim();
   const name = customerName.trim();
   if (!companyId || !model || (!code && !name)) return null;
-  let query = supabase
+  let query = db
     .from('dispatches')
     .select('id, unit_price, requested_model, shift_type, is_cancelled')
     .eq('company_id', companyId)
@@ -119,7 +121,8 @@ export async function latestUnitPrice(
 
 export async function rememberedUnitPrices(
   companyId: string,
-  wanted: { customerCode: string; customerName: string; model: string; shift: string }[]
+  wanted: { customerCode: string; customerName: string; model: string; shift: string }[],
+  db: SupabaseClient = supabase
 ): Promise<Map<string, number>> {
   const map = new Map<string, number>();
   const pending = new Map<string, { customerCode: string; customerName: string; model: string; shift: string }>();
@@ -134,7 +137,7 @@ export async function rememberedUnitPrices(
     const slice = entries.slice(index, index + 8);
     const found = await Promise.all(
       slice.map(async ([key, item]) => {
-        const price = await latestUnitPrice(companyId, item.customerCode, item.customerName, item.model, item.shift);
+        const price = await latestUnitPrice(companyId, item.customerCode, item.customerName, item.model, item.shift, undefined, db);
         return [key, price] as const;
       })
     );

@@ -5,7 +5,8 @@ import { buildInvoiceXlsx } from '@/lib/invoice-excel';
 import { invoiceTemplateFor, isPerSiteTemplate } from '@/lib/invoice-templates';
 import { TOEI_LINE_START, TOEI_PAGE_SIZE, toeiPages } from '@/lib/invoice-toei';
 import { layoutsFromXlsx } from '@/lib/sheet-layout';
-import { getDefaultCompanyId, supabase } from '@/lib/supabase';
+import { getDefaultCompanyId } from '@/lib/supabase';
+import { createServerSupabase } from '@/lib/supabase-server';
 
 function sameCode(left: string, right: string) {
   if (left === right) return true;
@@ -24,8 +25,9 @@ export async function GET(request: Request) {
   }
 
   try {
-    const companyId = await getDefaultCompanyId();
-    const customerRes = await supabase.from('customers').select('code, name').eq('company_id', companyId);
+    const db = await createServerSupabase();
+    const companyId = await getDefaultCompanyId(db);
+    const customerRes = await db.from('customers').select('code, name').eq('company_id', companyId);
     if (customerRes.error) return Response.json({ error: customerRes.error.message }, { status: 500 });
     const customer = (customerRes.data ?? []).find((row) => sameCode(String(row.code || ''), code));
     if (!customer) return Response.json({ error: '得意先が見つかりません' }, { status: 404 });

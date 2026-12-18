@@ -8,4 +8,4 @@
 npm run dev
 ```
 
-環境変数は `NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_ANON_KEY`。テーブルの追加分は `supabase/` の SQL を Supabase の SQL Editor で実行する。
+環境変数は `NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_ANON_KEY`。ログインを有効にするときは、画面に出さないメールアドレスを `APP_LOGIN_EMAIL` に入れる。テーブルの追加分と、ログイン後に anon を閉じる `supabase/require_login.sql` は、Supabase の SQL Editor で実行する。
