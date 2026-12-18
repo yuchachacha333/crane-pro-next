@@ -1,16 +1,17 @@
 import fs from 'fs';
 import path from 'path';
 import { connection } from 'next/server';
-import { supabase } from '@/lib/supabase';
+import { createServerSupabase } from '@/lib/supabase-server';
 
 export async function GET() {
   await connection();
-  const { error } = await supabase.from('companies').select('id').limit(1);
+  const db = await createServerSupabase();
+  const { error } = await db.from('companies').select('id').limit(1);
   if (!error) return Response.json({ ok: true });
 
   let sql = '';
   try {
-    sql = fs.readFileSync(path.join(process.cwd(), 'supabase', 'enable_master_access.sql'), 'utf8');
+    sql = fs.readFileSync(path.join(process.cwd(), 'supabase', 'require_login.sql'), 'utf8');
   } catch {
     sql = '';
   }

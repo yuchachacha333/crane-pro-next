@@ -1,5 +1,7 @@
 -- クレーンPRO の公開キー（anon）からマスタを読み書きするための権限。
 -- Supabase の SQL Editor で、このファイルを1回実行してください。
+-- ログイン導入後にこのファイルを実行し直すと、パスワードなしで再び入れる状態に戻ります。
+-- ログイン後の権限は supabase/require_login.sql です。
 -- 取込は company_id + code の一意制約で「同じコードは更新、無ければ追加」になります。
 
 grant usage on schema public to anon, authenticated;

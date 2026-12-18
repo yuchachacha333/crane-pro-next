@@ -1,6 +1,6 @@
 # クレーンPRO 改修マップ
 
-山科重機工業の社内アプリ。クレーンの配車を日次で入れ、締め日ごとに請求し、庸車の支払と自社オペレーータの給与を出す。データは Supabase、画面は Next.js。ログイン画面はなく、`companies` の先頭1社を自社として使う。
+山科重機工業の社内アプリ。クレーンの配車を日次で入れ、締め日ごとに請求し、庸車の支払と自社オペレーータの給与を出す。データは Supabase、画面は Next.js。ログインはパスワードだけ。メールアドレスはサーバーの `APP_LOGIN_EMAIL` に置き、画面には出さない。`companies` の先頭1社を自社として使う。
 
 このファイルが改修の入口。ここに名前のないファイルは開かない。実装と食い違ったら実装を正とし、ずれた節だけを直す。
 
@@ -30,6 +30,7 @@
 | マスタ台帳 | `/masters` | `src/app/masters/masters-client.tsx` | 610 |
 | 期限アラート | `/alerts` | `src/app/alerts/alerts-client.tsx` | 230 |
 | マスタ一括取込 | `/import` | `src/app/import/import-client.tsx` | 360 |
+| ログイン | `/login` | `src/app/login/page.tsx` | 80 |
 
 ナビの項目と `active` キーは `src/components/app-sidebar.tsx` の `ITEMS`。
 
@@ -77,7 +78,8 @@
 | 現場のピン・白地図 | `src/components/white-map.tsx`。タイルは `src/app/api/map-tile/route.ts` |
 | 近くの庸車・距離 | `src/components/nearby-partners.tsx`、距離は `src/lib/geo.ts`、探す画面は find-crane |
 | 見積番号・宛名 | `src/lib/quote-text.ts`。保存先は `quotes` |
-| 新しいテーブル列 | `supabase/` に SQL を1本足す。手順は下の「SQL」 |
+| 新しいテーブル列 | `supabase/` に SQL を1本足す。手順は下の「データ」 |
+| ログイン | `src/app/login/page.tsx`、`src/app/api/login/route.ts`、`src/proxy.ts`、`supabase/require_login.sql` |
 
 ## 守るルール
 
@@ -116,7 +118,7 @@
 
 ## データ
 
-ブラウザの `src/lib/supabase.ts` が anon キーで読む。`getDefaultCompanyId` は `companies` の先頭。各行は `company_id` で絞る。RLS ポリシー名は `crane_pro_app_all`（`using (true)`）。
+ブラウザの `src/lib/supabase.ts` はクッキーのセッションで読む。API は `src/lib/supabase-server.ts` の `createServerSupabase`。`getDefaultCompanyId` は `companies` の先頭。各行は `company_id` で絞る。`APP_LOGIN_EMAIL` があるとき、`src/proxy.ts` は未ログインを `/login` へ戻す。SQL `supabase/require_login.sql` を実行すると、ポリシー `crane_pro_app_all` は `authenticated` だけになり、anon は表も添付も読めなくなる。実行前は従来どおり anon でも読める。
 
 リポジトリにあるのは差分 SQL だけ。`dispatches` や `customers` の CREATE は Supabase 上に既にある。列を足すときは `supabase/<内容>.sql` を1本追加する。中身は `add column if not exists` か `create table if not exists`、grant、同じポリシー。Supabase の SQL Editor で1回実行する。アプリからマイグレーションは走らない。
 
@@ -164,6 +166,7 @@
 | `/api/invoices/helper` | PDF 補助のインストーラ zip |
 | `/api/export/dispatch-book` | 指定日の配車を書き出す |
 | `/api/import/preview` `/commit` `/status` | マスタ取込 |
+| `/api/login` `/api/logout` | パスワードログインとログアウト。アドレスは送らない |
 | `/api/geocode` | 住所→座標（国土地理院） |
 | `/api/postal` | 郵便番号と住所 |
 | `/api/map-tile` `/map-image` `/map-pdf` `/map-mono` | 地図タイルと書き出し |
@@ -179,4 +182,4 @@
 
 ## 環境
 
-`NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_ANON_KEY`。開発は `npm run dev`。請求 PDF の最終確認は Windows の補助プログラムが要る。地図・郵便・ジオコードは外部 API なので、オフラインではピンと住所補完が空になる。
+`NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_ANON_KEY`。ログインを有効にするサーバー専用の変数は `APP_LOGIN_EMAIL`（画面には出さない利用者のメールアドレス）。開発は `npm run dev`。請求 PDF の最終確認は Windows の補助プログラムが要る。地図・郵便・ジオコードは外部 API なので、オフラインではピンと住所補完が空になる。

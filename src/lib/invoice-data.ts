@@ -1,4 +1,5 @@
-import { getDefaultCompanyId, supabase } from '@/lib/supabase';
+import { getDefaultCompanyId } from '@/lib/supabase';
+import { createServerSupabase } from '@/lib/supabase-server';
 import type { InvoiceDraft, InvoiceLine, InvoiceTemplate } from '@/lib/invoice-templates';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice } from '@/lib/sales-price';
 
@@ -66,12 +67,13 @@ export async function loadInvoiceDraft(
   end: string,
   siteName?: string
 ): Promise<InvoiceDraft> {
-  const companyId = await getDefaultCompanyId();
+  const db = await createServerSupabase();
+  const companyId = await getDefaultCompanyId(db);
   type CustomerRow = { code?: string | null; name?: string | null; sales_staff_name?: string | null };
-  const withStaff = await supabase.from('customers').select('code, name, sales_staff_name').eq('company_id', companyId);
+  const withStaff = await db.from('customers').select('code, name, sales_staff_name').eq('company_id', companyId);
   let customerRows: CustomerRow[] = [];
   if (withStaff.error && /sales_staff_name/i.test(withStaff.error.message)) {
-    const plain = await supabase.from('customers').select('code, name').eq('company_id', companyId);
+    const plain = await db.from('customers').select('code, name').eq('company_id', companyId);
     if (plain.error) throw new Error(plain.error.message);
     customerRows = plain.data ?? [];
   } else if (withStaff.error) {
@@ -84,7 +86,7 @@ export async function loadInvoiceDraft(
 
   let columns =
     'id, work_date, customer_code, customer_name, site_name, client_job_code, contact_name, requested_model, shift_type, unit_price, total_sales_amount, notes, invoice_note, is_cancelled, is_day_off, start_time';
-  let jobsRes = await supabase
+  let jobsRes = await db
     .from('dispatches')
     .select(columns)
     .eq('company_id', companyId)
@@ -92,7 +94,7 @@ export async function loadInvoiceDraft(
     .lte('work_date', end);
   if (jobsRes.error && /invoice_note/i.test(jobsRes.error.message)) {
     columns = columns.replace(', invoice_note', '');
-    jobsRes = await supabase
+    jobsRes = await db
       .from('dispatches')
       .select(columns)
       .eq('company_id', companyId)
@@ -101,7 +103,7 @@ export async function loadInvoiceDraft(
   }
   if (jobsRes.error && /is_day_off/i.test(jobsRes.error.message)) {
     columns = columns.replace(', is_day_off', '');
-    jobsRes = await supabase
+    jobsRes = await db
       .from('dispatches')
       .select(columns)
       .eq('company_id', companyId)
@@ -110,7 +112,7 @@ export async function loadInvoiceDraft(
   }
   if (jobsRes.error && /contact_name/i.test(jobsRes.error.message)) {
     columns = columns.replace(', contact_name', '');
-    jobsRes = await supabase
+    jobsRes = await db
       .from('dispatches')
       .select(columns)
       .eq('company_id', companyId)
@@ -119,7 +121,7 @@ export async function loadInvoiceDraft(
   }
   if (jobsRes.error && /client_job_code/i.test(jobsRes.error.message)) {
     columns = columns.replace(', client_job_code', '');
-    jobsRes = await supabase
+    jobsRes = await db
       .from('dispatches')
       .select(columns)
       .eq('company_id', companyId)
@@ -133,7 +135,7 @@ export async function loadInvoiceDraft(
     .filter((job) => !wantedSite || siteLabel(job.site_name) === wantedSite)
     .sort((a, b) => a.work_date.localeCompare(b.work_date) || String(a.start_time || '').localeCompare(String(b.start_time || '')));
 
-  const modelRes = await supabase
+  const modelRes = await db
     .from('machine_models')
     .select('name, standard_price_a, night_standard_price')
     .eq('company_id', companyId);
@@ -146,7 +148,7 @@ export async function loadInvoiceDraft(
   for (let index = 0; index < ids.length; index += 100) {
     const slice = ids.slice(index, index + 100);
     if (slice.length === 0) continue;
-    const extraRes = await supabase
+    const extraRes = await db
       .from('dispatch_extras')
       .select('dispatch_id, item_name, quantity, unit_price, amount, sort_order')
       .in('dispatch_id', slice)
@@ -178,7 +180,8 @@ export async function loadInvoiceDraft(
         customerName: String(job.customer_name || ''),
         model: String(job.requested_model || ''),
         shift: String(job.shift_type || ''),
-      }))
+      })),
+    db
   );
 
   const lines: InvoiceLine[] = [];
@@ -246,7 +249,7 @@ export async function loadInvoiceDraft(
   const sites = [...new Set(jobs.map((job) => siteLabel(job.site_name)))];
   const staffName = staffNameOf(jobs, String(named.sales_staff_name || ''));
   let staffEmail = '';
-  const contactRes = await supabase
+  const contactRes = await db
     .from('customer_contacts')
     .select('name, email, customer_code')
     .eq('company_id', companyId);

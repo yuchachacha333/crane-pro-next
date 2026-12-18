@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileCheck, FileText, MapPin, Receipt, ScrollText } from 'lucide-react';
+import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileCheck, FileText, LogOut, MapPin, Receipt, ScrollText } from 'lucide-react';
 
 type NavKey = 'board' | 'quotes' | 'billing' | 'sales' | 'payables' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
 
@@ -64,6 +64,20 @@ export default function AppSidebar({ active }: { active: NavKey }) {
             <span className="md:hidden xl:inline">{label}</span>
           </a>
         ))}
+        <button
+          type="button"
+          onClick={() => {
+            void fetch('/api/logout', { method: 'POST' }).finally(() => {
+              // 画面に残ったデータを捨てて、ログイン画面を出し直す。
+              // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+              window.location.href = '/login';
+            });
+          }}
+          className={`${itemClass} text-slate-300 hover:bg-slate-800/70`}
+        >
+          <LogOut className="w-4 h-4 md:w-5 md:h-5 xl:w-4 xl:h-4 shrink-0" />
+          <span className="md:hidden xl:inline">ログアウト</span>
+        </button>
       </nav>
 
       <div className="hidden xl:block p-3 rounded-xl bg-slate-800/60 text-xs text-slate-400 leading-relaxed">
