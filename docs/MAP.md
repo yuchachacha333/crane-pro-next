@@ -70,7 +70,7 @@
 | 自社請求書・住友林業・見積のセル | `src/lib/invoice-sheet.ts` の `fillInvoiceLayout` / `fillSumitomoLayout` / `fillQuoteLayout`。プレビューは `src/components/invoice-preview.tsx` |
 | 薩摩建設・東栄住宅の用紙 | `src/lib/invoice-templates.ts`、書き込みは `src/lib/invoice-excel.ts` と `src/lib/invoice-toei.ts` |
 | 請求の確認OK・ロック・再出力 | `src/lib/invoice-lock.ts` と請求クライアントの `toggleConfirm` / `markIssued` / `unlockGroup` |
-| 住友林業の月またぎ | `src/lib/billing.ts` の `SUMITOMO_PERIOD` / `SUMITOMO_CLOSE`。請求クライアントの `recordScope` と `packByJobCode` |
+| 住友林業の締日 | `src/lib/billing.ts` の `billingCloseKey`。00日締めのときだけ請求画面に出す |
 | 配車表・作業指示書・配車依頼書 | `src/components/print-preview.tsx` の `PrintKind`（`board` / `instruction` / `request`） |
 | マスタの項目・必須・選択肢 | `src/lib/master-forms.ts` の `MASTER_FORMS`。画面の並びだけならマスタクライアント |
 | CSV / Excel 取込の列対応 | `src/lib/master-import.ts`。API は `src/app/api/import/` |
@@ -109,10 +109,10 @@
 
 請求の単位:
 
-- 得意先の `closing_day`。28以上と「末」は末日。0 は `00` で、その月の1日〜末日（住友林業）。
+- 得意先の `closing_day`。28以上と「末」は末日。0 は `00` で、その月の1日〜末日。
 - 出す前に確認OK（`invoice_confirmations`）。出した記録は印刷と送付で別（`invoice_issues`）。
 - 用紙の選び方: 住友林業コード `0204` `0232` `0488` は住友林業の用紙。名前に「薩摩建設」「東栄住宅」を含む得意先は指定用紙で現場ごと。それ以外は自社請求書。
-- 住友林業の確認・印刷記録は月次の締めではなく `SUMITOMO_PERIOD`（`2000-01-01`）と `SUMITOMO_CLOSE`（`open`）。未印刷の工事は月をまたいで残る。合計請求金額は税込（`fillSumitomoLayout`）。10%対象と明細の合計は税抜のまま。
+- 住友林業ホームエンジニアリング（コード `0204` `0232` `0488`、またはその名前）の請求締日は常に `00`。マスタが20日でも20日締めには出さない。画面に出すのは00日締めを選んだときだけで、未印刷の工事は月をまたいで残る。確認・印刷記録は `SUMITOMO_PERIOD`（`2000-01-01`）と `SUMITOMO_CLOSE`（`open`）。合計請求金額は税込（`fillSumitomoLayout`）。10%対象と明細の合計は税抜のまま。
 
 ## データ
 
