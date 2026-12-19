@@ -21,7 +21,7 @@
 | 画面 | URL | 開くファイル | 行数の目安 |
 | --- | --- | --- | --- |
 | 配車管理 | `/` | `src/app/page.tsx` | 3200 |
-| 今日やること | `/today` | `src/app/today/today-client.tsx` | 250 |
+| 今日やること | `/today` | `src/app/today/today-client.tsx` | 630 |
 | 見積を作成 | `/quotes` | `src/app/quotes/quotes-client.tsx` | 890 |
 | クレーンを探す | `/find-crane` | `src/app/find-crane/find-crane-client.tsx` | 360 |
 | 請求・締め集計 | `/billing` | `src/app/billing/billing-client.tsx` | 2200 |
@@ -62,7 +62,7 @@
 | 変えたいこと | 開く場所 |
 | --- | --- |
 | 配車の列を足す・文言を変える | `DispatchRecord`、`handleUpdateField`、JSX コメント「PC用スプレッドシート」。スマホ側のカードも同じ列なら揃える |
-| 今日やることの件数・対象期間 | `src/lib/today-tasks.ts` の `loadTodayTasks`。画面は today クライアント |
+| 今日やることの件数・対象期間・画面での操作 | `src/lib/today-tasks.ts` の `loadTodayTasks`。画面は today クライアント。未配車はオペか庸車、未送付は送付済み、単価と仕入は金額保存、請求は明細を見て確認OK |
 | 詳細モーダルの項目 | `openJobModal` と `saveJobModal`、該当タブの JSX |
 | 単価の自動入力 | `src/lib/sales-price.ts` の `resolveBasePrice`。画面側は `salesPriceFor` / `commitAutoPrice` |
 | 庸車の支払額 | `src/lib/purchase-price.ts`。配車モーダルの hire タブと `src/app/payables/payables-client.tsx` |
