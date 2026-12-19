@@ -80,6 +80,7 @@
 | 見積番号・宛名 | `src/lib/quote-text.ts`。保存先は `quotes` |
 | 新しいテーブル列 | `supabase/` に SQL を1本足す。手順は下の「データ」 |
 | ログイン | `src/app/login/page.tsx`、`src/app/api/login/route.ts`、`src/proxy.ts`、`supabase/require_login.sql` |
+| バックアップ | `scripts/backup-db.ps1`。登録は `scripts/install-backup.ps1` |
 
 ## 守るルール
 
@@ -183,3 +184,7 @@
 ## 環境
 
 `NEXT_PUBLIC_SUPABASE_URL` と `NEXT_PUBLIC_SUPABASE_ANON_KEY`。ログインを有効にするサーバー専用の変数は `APP_LOGIN_EMAIL`（画面には出さない利用者のメールアドレス）。開発は `npm run dev`。請求 PDF の最終確認は Windows の補助プログラムが要る。地図・郵便・ジオコードは外部 API なので、オフラインではピンと住所補完が空になる。
+
+## バックアップ
+
+無料の Supabase に毎日の自動バックアップはない。`scripts/install-backup.ps1` が、このパソコンで毎日 21:00 に `public` の表を SQL で残す。保存先はドキュメントの `クレーンPROバックアップ`。直近30個を残す。添付 PDF とログイン利用者は入らない。データベースのパスワードは `%USERPROFILE%\.crane-pro\db-password.txt` の1行で、リポジトリには置かない。ファイルをデータベースで実行すると、その時点の表に置き換わる。
