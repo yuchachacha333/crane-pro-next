@@ -151,7 +151,7 @@
 
 ひな形は `templates/`。許可リストは `src/lib/sheet-layout.ts` の `FILES`。新しい xlsx を出すときはここに足す。中身の XML は読まない。
 
-- 配車表・作業指示書・配車依頼書: `print-preview.tsx` が `/api/print/layout?file=` でレイアウトを取り、文字を載せる。
+- 配車表・作業指示書・配車依頼書: `print-preview.tsx` が `/api/print/layout?file=` でレイアウトを取り、文字を載せる。配車表のお客様欄は社名の下に担当者を「○○様」で出す。Excel の配車表（`dispatch-export.ts`）も同じ。
 - 自社請求書・住友林業・見積: `invoice-sheet.ts` が同じ仕組みでセルを埋める。
 - 薩摩建設・東栄住宅: `invoice-excel.ts` が xlsx を書き、PC の補助プログラム（`127.0.0.1:3100`、応答 `ok v2`）が PDF にする。入れ物は `/api/invoices/helper` と `scripts/invoice-pdf-helper.ps1`。
 

@@ -204,6 +204,18 @@ function boardPrintNote() {
   return '';
 }
 
+function boardContactLabel(name: string) {
+  const contact = String(name || '').replace(/[　\s]*様\s*$/u, '').trim();
+  return contact ? `${contact}様` : '';
+}
+
+function boardCustomerCell(job: Pick<PrintJob, 'customer_name' | 'contact_name'>) {
+  const company = plainName(job.customer_name);
+  const contact = boardContactLabel(job.contact_name);
+  if (!contact) return company;
+  return company ? `${company}\n${contact}` : contact;
+}
+
 function customerNameOnForm(job: Pick<PrintJob, 'prime_contractor' | 'customer_name'>) {
   // 配車依頼書・作業指示書の客先は、元請会社が入っていればそちらを書く
   return String(job.prime_contractor || '').trim() || job.customer_name || '';
@@ -772,7 +784,7 @@ function BoardPage({ layout, jobs, date }: { layout: SheetLayout; jobs: PrintJob
     return minutes(a.entry_time) - minutes(b.entry_time);
   });
   const mapped = ordered.map((job) => ({
-    customer: plainName(job.customer_name),
+    customer: boardCustomerCell(job),
     site: job.is_day_off ? '休み' : plainName(job.site_name),
     machine: plainName(job.requested_model || (job.assigned_product !== '庸車' ? job.assigned_product : '')),
     who: plainName(job.operator_name || job.supplier_name || ''),
