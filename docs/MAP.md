@@ -94,11 +94,11 @@
 
 備考:
 
-- 配車ボードの備考列は現場の住所だけ。依頼書の備考も `notes` もボードには出さない（JSX コメント「備考は現場の住所だけ」）。
-- 配車表の備考欄は空。`print-preview.tsx` の `boardPrintNote` は常に空文字。`src/lib/dispatch-export.ts` の配車表も空文字。
+- 配車ボードの備考列は、現場の住所と `notes` の入力欄。依頼書の備考（`request_notes`）はボードに出さない。`notes` が `request_notes` と同じ文面なら、転記なので空欄にする（`boardNote`）。JSX コメントは「備考（現場マスタの住所と、配車管理用の notes。配車表には出さない）」。
+- 配車表の備考欄は空。`print-preview.tsx` の `boardPrintNote` は常に空文字。`src/lib/dispatch-export.ts` の配車表も空文字。ボードの `notes` は配車表に出さない。
 - 詳細モーダルの hire タブ「備考」は `request_notes`。配車依頼書と作業指示書の画面印刷（`formValues` の「備考」）に出る。
 - 売上タブ「備考（請求書）」は `invoice_note`。
-- `notes` 列は残る。ボードでは編集しない。Excel の作業指示書（`dispatch-export.ts` の指示書）だけがこの列を備考に使う。
+- `notes` は配車ボードで編集する。Excel の作業指示書（`dispatch-export.ts` の指示書）もこの列を備考に使う。
 
 配車の決まり:
 
