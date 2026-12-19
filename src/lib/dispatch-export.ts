@@ -49,6 +49,18 @@ function whoOf(job: ExportJob): string {
   return job.operator_name || job.supplier_name || '';
 }
 
+function contactLabel(name: string): string {
+  const contact = String(name || '').replace(/[　\s]*様\s*$/u, '').trim();
+  return contact ? `${contact}様` : '';
+}
+
+function customerCell(job: ExportJob): string {
+  const company = plainName(job.customer_name);
+  const contact = contactLabel(job.contact_name);
+  if (!contact) return company;
+  return company ? `${company}\n${contact}` : contact;
+}
+
 export function activeJobs(jobs: ExportJob[]): ExportJob[] {
   return jobs
     .filter((job) => !job.is_cancelled)
@@ -95,10 +107,10 @@ export async function buildDispatchBook(label: string, jobs: ExportJob[]): Promi
   sheet.getRow(2).height = 28;
   activeJobs(jobs).forEach((job, index) => {
     const row = sheet.getRow(index + 3);
-    row.height = 32;
+    row.height = 40;
     const values = [
       index + 1,
-      plainName(job.customer_name),
+      customerCell(job),
       job.site_name,
       machineOf(job),
       whoOf(job),
