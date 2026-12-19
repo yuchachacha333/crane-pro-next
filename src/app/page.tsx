@@ -137,6 +137,14 @@ function hasSiteInfo(row: {
   return Boolean(row.site_name?.trim() || row.site_code?.trim() || row.site_address?.trim());
 }
 
+/** 配車ボードの備考。依頼書・指示書の備考と同じ文面は、転記されたものなので出さない。 */
+function boardNote(row: { notes?: string | null; request_notes?: string | null }) {
+  const notes = String(row.notes || '');
+  const request = String(row.request_notes || '').trim();
+  if (request && notes.trim() === request) return '';
+  return notes;
+}
+
 // 付帯（残業・鉄板・高速代・回送・費用など）にあたる商品マスタ。機械・車両は含めない。
 const DUPLICATE_FIELDS = [
   { field: 'operator_name', label: 'オペレーター', clear: { operator_name: '', operator_code: '' } },
@@ -2000,11 +2008,20 @@ export default function CraneProApp() {
                           />
                         </td>
 
-                        {/* 備考は現場の住所だけ。配車依頼書の備考はここに出さない */}
+                        {/* 備考（現場マスタの住所と、配車管理用の notes。配車表には出さない） */}
                         <td className="p-1 border-r border-slate-200 align-top">
-                          {siteAddress ? (
+                          {siteAddress && (
                             <div className="px-1.5 text-xs font-bold leading-snug text-slate-900 break-all">{siteAddress}</div>
-                          ) : null}
+                          )}
+                          <textarea
+                            rows={2}
+                            value={boardNote(row)}
+                            placeholder={siteAddress ? '追記' : '備考'}
+                            onChange={(e) =>
+                              handleUpdateField(row.id, { notes: e.target.value })
+                            }
+                            className="w-full min-h-8 resize-y whitespace-pre-wrap break-words bg-transparent px-1.5 py-1 text-xs outline-none focus:bg-white focus:ring-2 focus:ring-teal-600"
+                          />
                         </td>
 
                         {/* キャンセル */}
@@ -2297,12 +2314,17 @@ export default function CraneProApp() {
                         className={fieldClass}
                       />
                     </label>
-                    {siteAddress ? (
-                      <div>
-                        <span className="text-[11px] font-extrabold text-slate-500">住所</span>
-                        <div className="mt-1 text-sm font-bold text-slate-900">{siteAddress}</div>
-                      </div>
-                    ) : null}
+                    <label className="block">
+                      <span className="text-[11px] font-extrabold text-slate-500">備考</span>
+                      {siteAddress && <div className="mb-1 text-sm font-bold text-slate-900">{siteAddress}</div>}
+                      <textarea
+                        rows={2}
+                        value={boardNote(row)}
+                        placeholder={siteAddress ? '追記' : '備考'}
+                        onChange={(e) => handleUpdateField(row.id, { notes: e.target.value })}
+                        className="w-full min-h-10 resize-y whitespace-pre-wrap break-words rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm font-bold outline-none focus:ring-2 focus:ring-teal-600"
+                      />
+                    </label>
                     <label className="flex items-center gap-2 text-sm font-bold text-rose-700">
                       <input
                         type="checkbox"
