@@ -273,15 +273,17 @@ export default function CraneProApp() {
     const params = new URLSearchParams(window.location.search);
     const date = params.get('date') || '';
     const job = params.get('job') || '';
-    if (job && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const dated = /^\d{4}-\d{2}-\d{2}$/.test(date);
+    if (dated) setBoardDate(date);
+    else setBoardDate(getTodayIso());
+    const nextFilter = params.get('filter');
+    if (nextFilter === 'open' || nextFilter === 'done') setFilter(nextFilter);
+    if (job && dated) {
       const tab = params.get('tab');
-      setBoardDate(date);
       setPendingJob({ id: job, tab: tab === 'hire' || tab === 'operator' ? 'hire' : 'sales' });
       const back = params.get('back') || '';
-      setBackUrl(back.startsWith('/billing') || back.startsWith('/payables') ? back : '');
-      return;
+      setBackUrl(back.startsWith('/billing') || back.startsWith('/payables') || back.startsWith('/today') ? back : '');
     }
-    setBoardDate(getTodayIso());
   }, []);
 
   useEffect(() => {

@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileCheck, FileText, LogOut, MapPin, Receipt, ScrollText } from 'lucide-react';
+import { BarChart3, Bell, Building2, Calendar, ClipboardList, FileCheck, FileText, ListChecks, LogOut, MapPin, Receipt, ScrollText } from 'lucide-react';
 
-type NavKey = 'board' | 'quotes' | 'billing' | 'sales' | 'payables' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
+type NavKey = 'board' | 'today' | 'quotes' | 'billing' | 'sales' | 'payables' | 'attendance' | 'masters' | 'alerts' | 'import' | 'find';
 
 // スマホ: 上の横並びバー / iPad(md〜xl): 細いアイコンだけの縦レール / PC(xl〜): 文字つきサイドバー
 const itemClass =
@@ -11,6 +11,7 @@ const itemClass =
 
 const ITEMS: { key: NavKey; href: string; label: string; Icon: typeof Calendar }[] = [
   { key: 'board', href: '/', label: '配車管理', Icon: Calendar },
+  { key: 'today', href: '/today', label: '今日やること', Icon: ListChecks },
   { key: 'quotes', href: '/quotes', label: '見積を作成', Icon: ScrollText },
   { key: 'find', href: '/find-crane', label: 'クレーンを探す', Icon: MapPin },
   { key: 'billing', href: '/billing', label: '請求・締め集計', Icon: Receipt },
