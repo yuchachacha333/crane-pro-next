@@ -3,6 +3,7 @@ import { shiftIsoDate } from '@/lib/crane-utils';
 import { isPerSiteTemplate } from '@/lib/invoice-templates';
 import { isSumitomoCustomer, SUMITOMO_CUSTOMER_CODES } from '@/lib/invoice-sheet';
 import { sameCode } from '@/lib/party-name';
+import { findPurchaseAmount, purchaseHistory } from '@/lib/purchase-price';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, sumExtraAmounts, type ModelPrice } from '@/lib/sales-price';
 import { supabase } from '@/lib/supabase';
 
@@ -23,7 +24,9 @@ export type TaskJob = {
   requested_model: string;
   shift_type: string;
   operator_name: string;
+  operator_code: string;
   supplier_name: string;
+  supplier_code: string;
   unit_price: number | null;
   total_sales_amount: number | null;
   purchase_amount: number | null;
@@ -32,11 +35,29 @@ export type TaskJob = {
   is_day_off: boolean;
 };
 
-export type TaskLink = {
+export type NameOption = {
   id: string;
+  name: string;
+  kana?: string;
+  searchWord?: string;
+};
+
+export type ActionJob = {
+  id: string;
+  work_date: string;
   title: string;
   detail: string;
   href: string;
+  customer_name: string;
+  site_name: string;
+  requested_model: string;
+  operator_name: string;
+  operator_code: string;
+  supplier_name: string;
+  supplier_code: string;
+  extraTotal: number;
+  locked: boolean;
+  suggestedPurchase: number | null;
 };
 
 export type AlertTask = {
@@ -48,22 +69,47 @@ export type AlertTask = {
   overdue: boolean;
 };
 
+export type BillingLine = {
+  id: string;
+  date: string;
+  site: string;
+  model: string;
+  amount: number | null;
+  missing: boolean;
+};
+
+export type BillingUnit = {
+  jobKey: string;
+  label: string;
+  code: string;
+  confirmed: boolean;
+  missingPrice: boolean;
+  locked: boolean;
+  lines: BillingLine[];
+};
+
 export type BillingTask = {
   id: string;
   name: string;
   detail: string;
   href: string;
   left: number;
+  code: string;
+  close: string;
+  periodStart: string;
+  units: BillingUnit[];
 };
 
 export type TodayTasks = {
   today: string;
-  unassigned: TaskLink[];
-  unsent: TaskLink[];
-  unpriced: TaskLink[];
-  purchaseMissing: TaskLink[];
+  unassigned: ActionJob[];
+  unsent: ActionJob[];
+  unpriced: ActionJob[];
+  purchaseMissing: ActionJob[];
   alerts: AlertTask[];
   billing: BillingTask[];
+  operators: NameOption[];
+  suppliers: NameOption[];
   notes: string[];
 };
 
@@ -71,6 +117,9 @@ type Customer = {
   code: string;
   name: string;
   closing_day: unknown;
+  kana: string;
+  searchWord: string;
+  partner_type: string;
 };
 
 type ExtraLine = { amount?: number | null; quantity?: number | null; unit_price?: number | null };
@@ -116,7 +165,7 @@ async function loadPages<T>(load: (from: number, to: number) => PromiseLike<{ da
 
 async function loadDispatchRange(companyId: string, start: string, end: string) {
   const columns =
-    'id, work_date, customer_code, customer_name, site_name, client_job_code, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, purchase_amount, request_sent, is_cancelled, is_day_off';
+    'id, work_date, customer_code, customer_name, site_name, client_job_code, requested_model, shift_type, operator_name, operator_code, supplier_name, supplier_code, unit_price, total_sales_amount, purchase_amount, request_sent, is_cancelled, is_day_off';
   const fallback =
     'id, work_date, customer_code, customer_name, site_name, client_job_code, requested_model, shift_type, operator_name, supplier_name, unit_price, total_sales_amount, is_cancelled, is_day_off';
 
@@ -167,7 +216,9 @@ async function loadDispatchRange(companyId: string, start: string, end: string) 
     requested_model: text(row.requested_model),
     shift_type: text(row.shift_type),
     operator_name: text(row.operator_name),
+    operator_code: text(row.operator_code),
     supplier_name: text(row.supplier_name),
+    supplier_code: text(row.supplier_code),
     unit_price: asAmount(row.unit_price),
     total_sales_amount: asAmount(row.total_sales_amount),
     purchase_amount: asAmount(row.purchase_amount),
@@ -288,6 +339,117 @@ function hasStamp(stamps: Set<string>, close: string, code: string, jobKey: stri
   return false;
 }
 
+function toActionJob(
+  job: TaskJob,
+  tab: 'sales' | 'hire',
+  extra: string,
+  locked: Set<string>,
+  extraTotal = 0,
+  suggestedPurchase: number | null = null
+): ActionJob {
+  return {
+    id: job.id,
+    work_date: job.work_date,
+    title: jobTitle(job),
+    detail: jobDetail(job, extra),
+    href: jobHref(job, tab),
+    customer_name: job.customer_name,
+    site_name: job.site_name,
+    requested_model: job.requested_model,
+    operator_name: job.operator_name,
+    operator_code: job.operator_code,
+    supplier_name: job.supplier_name,
+    supplier_code: job.supplier_code,
+    extraTotal,
+    locked: locked.has(job.id),
+    suggestedPurchase,
+  };
+}
+
+function jobMoney(job: TaskJob, extras: Map<string, ExtraLine[]>, models: ModelPrice[], remembered: Map<string, number>) {
+  const extraTotal = sumExtraAmounts(extras.get(job.id) ?? []);
+  const base = resolveBasePrice(job, extraTotal, models, remembered);
+  const missing = base == null && !extraTotal;
+  return { extraTotal, base, missing, amount: missing ? null : (base ?? 0) + extraTotal };
+}
+
+async function loadLocks(companyId: string, ids: string[]) {
+  const locked = new Set<string>();
+  const unique = [...new Set(ids.filter(Boolean))];
+  for (let index = 0; index < unique.length; index += 100) {
+    const slice = unique.slice(index, index + 100);
+    const { data, error } = await supabase
+      .from('dispatch_invoice_locks')
+      .select('dispatch_id')
+      .eq('company_id', companyId)
+      .in('dispatch_id', slice);
+    if (error) return locked;
+    for (const row of data ?? []) locked.add(String(row.dispatch_id));
+  }
+  return locked;
+}
+
+async function loadCustomers(companyId: string) {
+  const full = await supabase
+    .from('customers')
+    .select('code, name, closing_day, kana, search_word, partner_type')
+    .eq('company_id', companyId);
+  if (!full.error) return { rows: (full.data ?? []) as Record<string, unknown>[], error: '' };
+  const basic = await supabase.from('customers').select('code, name, closing_day').eq('company_id', companyId);
+  return {
+    rows: (basic.data ?? []) as Record<string, unknown>[],
+    error: basic.error?.message || full.error.message,
+  };
+}
+
+async function loadOperators(companyId: string) {
+  const full = await supabase.from('operators').select('code, name, kana').eq('company_id', companyId);
+  if (!full.error) {
+    return {
+      rows: ((full.data ?? []) as Record<string, unknown>[])
+        .filter((row) => text(row.name))
+        .map((row) => ({
+          id: text(row.code) || text(row.name),
+          name: text(row.name),
+          kana: text(row.kana),
+        })),
+      error: '',
+    };
+  }
+  const basic = await supabase.from('operators').select('code, name').eq('company_id', companyId);
+  return {
+    rows: ((basic.data ?? []) as Record<string, unknown>[])
+      .filter((row) => text(row.name))
+      .map((row) => ({
+        id: text(row.code) || text(row.name),
+        name: text(row.name),
+      })),
+    error: basic.error?.message || '',
+  };
+}
+
+function billingLines(
+  jobs: TaskJob[],
+  extras: Map<string, ExtraLine[]>,
+  models: ModelPrice[],
+  remembered: Map<string, number>
+): BillingLine[] {
+  return jobs
+    .slice()
+    .sort((a, b) => a.work_date.localeCompare(b.work_date) || a.id.localeCompare(b.id))
+    .map((job) => {
+      const money = jobMoney(job, extras, models, remembered);
+      return {
+        id: job.id,
+        date: job.work_date.slice(5).replace('-', '/'),
+        site: job.site_name || '現場未入力',
+        model: job.requested_model || '機種未入力',
+        amount: money.amount,
+        missing: money.missing,
+      };
+    });
+}
+
 async function loadSumitomoJobs(companyId: string) {
   const codes = [...new Set(SUMITOMO_CUSTOMER_CODES.flatMap((code) => [code, String(Number(code)), String(Number(code)).padStart(4, '0')]))];
   const columns =
@@ -316,7 +478,9 @@ async function loadSumitomoJobs(companyId: string) {
       requested_model: text(row.requested_model),
       shift_type: text(row.shift_type),
       operator_name: text(row.operator_name),
+      operator_code: text(row.operator_code),
       supplier_name: text(row.supplier_name),
+      supplier_code: text(row.supplier_code),
       unit_price: asAmount(row.unit_price),
       total_sales_amount: asAmount(row.total_sales_amount),
       purchase_amount: null,
@@ -327,7 +491,16 @@ async function loadSumitomoJobs(companyId: string) {
   };
 }
 
-async function loadBilling(companyId: string, today: string, customers: Customer[], jobs: TaskJob[]) {
+async function loadBilling(
+  companyId: string,
+  today: string,
+  customers: Customer[],
+  jobs: TaskJob[],
+  extras: Map<string, ExtraLine[]>,
+  models: ModelPrice[],
+  remembered: Map<string, number>,
+  locked: Set<string>
+) {
   const notes: string[] = [];
   const tasks: BillingTask[] = [];
   const closes = [...new Set(customers.map((customer) => billingCloseKey(customer)).filter(Boolean))];
@@ -387,18 +560,32 @@ async function loadBilling(companyId: string, today: string, customers: Customer
     }
   }
 
-  const locked = new Set<string>();
   const sumitomoLoad = await loadSumitomoJobs(companyId);
   if (sumitomoLoad.error) notes.push(sumitomoLoad.error);
   const sumitomoJobs = sumitomoLoad.jobs.filter(
     (job) => !job.is_cancelled && !job.is_day_off && isSumitomoCustomer(job.customer_code, job.customer_name)
   );
-  for (let index = 0; index < sumitomoJobs.length; index += 100) {
-    const slice = sumitomoJobs.slice(index, index + 100).map((job) => job.id);
-    const lockRes = await supabase.from('dispatch_invoice_locks').select('dispatch_id').eq('company_id', companyId).in('dispatch_id', slice);
-    if (!lockRes.error) {
-      for (const row of lockRes.data ?? []) locked.add(String(row.dispatch_id));
-    }
+  const sumitomoLocks = await loadLocks(
+    companyId,
+    sumitomoJobs.map((job) => job.id)
+  );
+  for (const id of sumitomoLocks) locked.add(id);
+  const sumitomoExtras = await loadExtras(sumitomoJobs.map((job) => job.id));
+  if (sumitomoExtras.error) notes.push(sumitomoExtras.error);
+  for (const [id, lines] of sumitomoExtras.map) extras.set(id, lines);
+  const sumitomoRemembered = await rememberedUnitPrices(
+    companyId,
+    sumitomoJobs
+      .filter((job) => finitePrice(job.unit_price) == null)
+      .map((job) => ({
+        customerCode: job.customer_code,
+        customerName: job.customer_name,
+        model: job.requested_model,
+        shift: job.shift_type,
+      }))
+  );
+  for (const [key, amount] of sumitomoRemembered) {
+    if (!remembered.has(key)) remembered.set(key, amount);
   }
 
   for (const close of closes) {
@@ -427,11 +614,24 @@ async function loadBilling(companyId: string, today: string, customers: Customer
       } else {
         units.set('', group.name);
       }
+      const unitRows: BillingUnit[] = [];
       let left = 0;
-      for (const [jobKey] of units) {
+      for (const [jobKey, label] of units) {
         const done = hasStamp(issued, close, group.code, jobKey);
         const ok = hasStamp(confirmed, close, group.code, jobKey);
-        if (!done && (!confirmReady || !ok)) left += 1;
+        if (done || (confirmReady && ok)) continue;
+        left += 1;
+        const unitJobs = perSite ? group.jobs.filter((job) => confirmJobKey(job, false, true) === jobKey) : group.jobs;
+        const lines = billingLines(unitJobs, extras, models, remembered);
+        unitRows.push({
+          jobKey,
+          label,
+          code: group.code,
+          confirmed: ok,
+          missingPrice: lines.some((line) => line.missing),
+          locked: unitJobs.some((job) => locked.has(job.id)),
+          lines,
+        });
       }
       if (left === 0) continue;
       const href = `/billing?anchor=${today}&close=${encodeURIComponent(close)}&code=${encodeURIComponent(group.code)}&mode=${perSite ? 'site' : 'flat'}`;
@@ -441,27 +641,47 @@ async function loadBilling(companyId: string, today: string, customers: Customer
         detail: `${closeLabel(close)}　${period.start.slice(5).replace('-', '/')}〜${period.end.slice(5).replace('-', '/')}　確認OKがあと${left}${perSite ? '現場' : '件'}`,
         href,
         left,
+        code: group.code,
+        close,
+        periodStart: period.start,
+        units: unitRows,
       });
     }
   }
 
   const openSumitomo = sumitomoJobs.filter((job) => !locked.has(job.id));
   if (openSumitomo.length > 0) {
-    const sites = new Map<string, { code: string; name: string; label: string; confirmed: boolean }>();
+    const sites = new Map<string, { code: string; name: string; label: string; jobKey: string; jobs: TaskJob[]; confirmed: boolean }>();
     for (const job of openSumitomo) {
       const code = job.customer_code || SUMITOMO_CUSTOMER_CODES[0] || '';
       const key = `${code}|${siteKey(job, true)}`;
       const jobKey = confirmJobKey(job, true, true);
-      sites.set(key, {
+      const current = sites.get(key) ?? {
         code,
         name: job.customer_name || '住友林業ホームエンジニアリング',
         label: job.client_job_code ? `${job.client_job_code}　${job.site_name || '現場未入力'}` : job.site_name || '現場未入力',
-        confirmed: confirmed.has(`00|${code}|${jobKey}`),
-      });
+        jobKey,
+        jobs: [],
+        confirmed: hasStamp(confirmed, '00', code, jobKey),
+      };
+      current.jobs.push(job);
+      sites.set(key, current);
     }
     const pending = [...sites.values()].filter((site) => !site.confirmed);
     const target = pending.length > 0 ? pending : [...sites.values()];
     if (target.length > 0) {
+      const units = target.map((site) => {
+        const lines = billingLines(site.jobs, extras, models, remembered);
+        return {
+          jobKey: site.jobKey,
+          label: site.label,
+          code: site.code,
+          confirmed: site.confirmed,
+          missingPrice: lines.some((line) => line.missing),
+          locked: site.jobs.some((job) => locked.has(job.id)),
+          lines,
+        };
+      });
       tasks.push({
         id: 'sumitomo-open',
         name: '住友林業ホームエンジニアリング',
@@ -471,6 +691,10 @@ async function loadBilling(companyId: string, today: string, customers: Customer
             : `確認OK済み　未印刷 ${sites.size}工事`,
         href: `/billing?anchor=${today}&close=00`,
         left: pending.length || sites.size,
+        code: target[0]?.code || SUMITOMO_CUSTOMER_CODES[0] || '',
+        close: SUMITOMO_CLOSE,
+        periodStart: SUMITOMO_PERIOD,
+        units,
       });
     }
   }
@@ -485,11 +709,13 @@ export async function loadTodayTasks(companyId: string, today: string): Promise<
   const moneyStart = shiftIsoDate(today, -MONEY_LOOKBACK_DAYS);
   const rangeStart = moneyStart < dispatchStart ? moneyStart : dispatchStart;
 
-  const [dispatchLoad, customerRes, modelRes, alerts] = await Promise.all([
+  const [dispatchLoad, customerLoad, modelRes, alerts, operatorLoad, history] = await Promise.all([
     loadDispatchRange(companyId, rangeStart, dispatchEnd),
-    supabase.from('customers').select('code, name, closing_day').eq('company_id', companyId),
+    loadCustomers(companyId),
     supabase.from('machine_models').select('name, standard_price_a, night_standard_price').eq('company_id', companyId),
     loadAlerts(companyId, today),
+    loadOperators(companyId),
+    purchaseHistory(companyId),
   ]);
 
   const notes = [...dispatchLoad.notes, ...alerts.notes];
@@ -499,74 +725,31 @@ export async function loadTodayTasks(companyId: string, today: string): Promise<
       tasks: emptyTasks(today, notes),
     };
   }
-  if (customerRes.error) notes.push(customerRes.error.message);
+  if (customerLoad.error) notes.push(customerLoad.error);
+  if (operatorLoad.error) notes.push(operatorLoad.error);
 
-  const customers = ((customerRes.data ?? []) as Customer[]).map((row) => ({
+  const customers = customerLoad.rows.map((row) => ({
     code: text(row.code),
     name: text(row.name),
     closing_day: row.closing_day,
+    kana: text(row.kana),
+    searchWord: text(row.search_word),
+    partner_type: text(row.partner_type),
   }));
   const models = (modelRes.error ? [] : (modelRes.data ?? [])) as ModelPrice[];
   const jobs = dispatchLoad.jobs;
-
-  const boardJobs = jobs.filter((job) => job.work_date >= dispatchStart && job.work_date <= dispatchEnd);
-  const unassigned = boardJobs.filter(isUnassigned).map((job) => ({
-    id: job.id,
-    title: jobTitle(job),
-    detail: jobDetail(job),
-    href: jobHref(job, 'hire'),
-  }));
-
-  const unsent = dispatchLoad.hasSent
-    ? boardJobs
-        .filter((job) => !job.is_cancelled && !job.is_day_off && (job.operator_name || job.supplier_name) && !job.request_sent)
-        .map((job) => ({
-          id: job.id,
-          title: jobTitle(job),
-          detail: jobDetail(job, job.supplier_name ? `庸車 ${job.supplier_name}` : `オペ ${job.operator_name}`),
-          href: jobHref(job, 'hire'),
-        }))
-    : [];
-
-  const moneyJobs = jobs.filter((job) => !job.is_cancelled && !job.is_day_off && job.work_date >= moneyStart && job.work_date <= today);
-  const extras = await loadExtras(moneyJobs.map((job) => job.id));
-  if (extras.error) notes.push(extras.error);
-
-  const remembered = await rememberedUnitPrices(
-    companyId,
-    moneyJobs
-      .filter((job) => finitePrice(job.unit_price) == null)
-      .map((job) => ({
-        customerCode: job.customer_code,
-        customerName: job.customer_name,
-        model: job.requested_model,
-        shift: job.shift_type,
-      }))
-  );
-
-  const unpriced = moneyJobs
-    .filter((job) => {
-      const extra = sumExtraAmounts(extras.map.get(job.id) ?? []);
-      const base = resolveBasePrice(job, extra, models, remembered);
-      return base == null && !extra;
-    })
-    .map((job) => ({
-      id: job.id,
-      title: jobTitle(job),
-      detail: jobDetail(job),
-      href: jobHref(job, 'sales'),
+  const operators = operatorLoad.rows;
+  const suppliers = customers
+    .filter((customer) => customer.name && customer.partner_type.includes('仕入'))
+    .map((customer) => ({
+      id: customer.code || customer.name,
+      name: customer.name,
+      kana: customer.kana,
+      searchWord: customer.searchWord,
     }));
 
-  const purchaseMissing = dispatchLoad.hasPurchase
-    ? moneyJobs
-        .filter((job) => job.supplier_name && job.purchase_amount == null)
-        .map((job) => ({
-          id: job.id,
-          title: jobTitle(job),
-          detail: jobDetail(job, `庸車 ${job.supplier_name}`),
-          href: jobHref(job, 'hire'),
-        }))
-    : [];
+  const boardJobs = jobs.filter((job) => job.work_date >= dispatchStart && job.work_date <= dispatchEnd);
+  const moneyJobs = jobs.filter((job) => !job.is_cancelled && !job.is_day_off && job.work_date >= moneyStart && job.work_date <= today);
 
   const closes = [...new Set(customers.map((customer) => billingCloseKey(customer)).filter((key) => key && key !== '00'))];
   const periods = closes.map((close) => billingPeriod(close, today)).filter((period): period is { start: string; end: string } => Boolean(period));
@@ -578,7 +761,56 @@ export async function loadTodayTasks(companyId: string, today: string): Promise<
     if (billingLoad.error) notes.push(billingLoad.error);
     else billingJobs = billingLoad.jobs;
   }
-  const billing = await loadBilling(companyId, today, customers, billingJobs);
+
+  const extraIds = [...new Set([...moneyJobs, ...billingJobs].map((job) => job.id))];
+  const extras = await loadExtras(extraIds);
+  if (extras.error) notes.push(extras.error);
+
+  const remembered = await rememberedUnitPrices(
+    companyId,
+    [...moneyJobs, ...billingJobs]
+      .filter((job) => finitePrice(job.unit_price) == null)
+      .map((job) => ({
+        customerCode: job.customer_code,
+        customerName: job.customer_name,
+        model: job.requested_model,
+        shift: job.shift_type,
+      }))
+  );
+
+  const locked = await loadLocks(
+    companyId,
+    [...boardJobs, ...moneyJobs, ...billingJobs].map((job) => job.id)
+  );
+
+  const unassigned = boardJobs.filter(isUnassigned).map((job) => toActionJob(job, 'hire', '', locked));
+
+  const unsent = dispatchLoad.hasSent
+    ? boardJobs
+        .filter((job) => !job.is_cancelled && !job.is_day_off && (job.operator_name || job.supplier_name) && !job.request_sent)
+        .map((job) => toActionJob(job, 'hire', job.supplier_name ? `庸車 ${job.supplier_name}` : `オペ ${job.operator_name}`, locked))
+    : [];
+
+  const unpriced = moneyJobs
+    .filter((job) => jobMoney(job, extras.map, models, remembered).missing)
+    .map((job) => toActionJob(job, 'sales', '', locked, jobMoney(job, extras.map, models, remembered).extraTotal));
+
+  const purchaseMissing = dispatchLoad.hasPurchase
+    ? moneyJobs
+        .filter((job) => job.supplier_name && job.purchase_amount == null)
+        .map((job) =>
+          toActionJob(
+            job,
+            'hire',
+            `庸車 ${job.supplier_name}`,
+            locked,
+            0,
+            findPurchaseAmount(history, job.supplier_code, job.supplier_name, job.requested_model, job.id)
+          )
+        )
+    : [];
+
+  const billing = await loadBilling(companyId, today, customers, billingJobs, extras.map, models, remembered, locked);
   notes.push(...billing.notes);
 
   return {
@@ -591,6 +823,8 @@ export async function loadTodayTasks(companyId: string, today: string): Promise<
       purchaseMissing,
       alerts: alerts.rows,
       billing: billing.tasks,
+      operators,
+      suppliers,
       notes: [...new Set(notes.filter(Boolean))],
     },
   };
@@ -605,6 +839,8 @@ function emptyTasks(today: string, notes: string[]): TodayTasks {
     purchaseMissing: [],
     alerts: [],
     billing: [],
+    operators: [],
+    suppliers: [],
     notes,
   };
 }
