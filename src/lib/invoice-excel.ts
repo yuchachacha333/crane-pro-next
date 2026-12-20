@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { excelSerial, fitMoney, fitText, shortDate, taxOf, yenText } from '@/lib/invoice-fit';
 import { paginateRows, rowsForLines, type InvoiceSheetRow } from '@/lib/invoice-lines';
-import { fillToeiPage, toeiBranchName, toeiPages, westernCloseDate, withSama } from '@/lib/invoice-toei';
+import { fillToeiPage, toeiBranchName, toeiInvoiceTotals, toeiPages, westernCloseDate, withSama } from '@/lib/invoice-toei';
 import type { InvoiceDraft, InvoiceTemplate } from '@/lib/invoice-templates';
 
 function templatePath(fileName: string) {
@@ -183,6 +183,59 @@ function rewriteShared(sheetXml: string, map: Map<number, number>) {
   });
 }
 
+function cellXfsOf(styles: string) {
+  const start = styles.indexOf('<cellXfs');
+  const end = styles.indexOf('</cellXfs>');
+  if (start < 0 || end < 0) throw new Error('請求書の書式を読めません');
+  const block = styles.slice(start, end);
+  const items: string[] = [];
+  let cursor = 0;
+  while (cursor < block.length) {
+    const at = block.indexOf('<xf', cursor);
+    if (at < 0) break;
+    const openEnd = block.indexOf('>', at);
+    if (openEnd < 0) throw new Error('請求書の書式を読めません');
+    const selfClosing = block[openEnd - 1] === '/';
+    const close = selfClosing ? openEnd + 1 : block.indexOf('</xf>', openEnd) + '</xf>'.length;
+    if (close <= openEnd) throw new Error('請求書の書式を読めません');
+    items.push(block.slice(at, close));
+    cursor = close;
+  }
+  return items;
+}
+
+function mergeCellXfs(baseStyles: string, extraStyles: string) {
+  const baseItems = cellXfsOf(baseStyles);
+  const extraItems = cellXfsOf(extraStyles);
+  const indexOf = new Map(baseItems.map((item, index) => [item, index]));
+  const map = new Map<number, number>();
+  extraItems.forEach((item, index) => {
+    const found = indexOf.get(item);
+    if (found != null) {
+      map.set(index, found);
+      return;
+    }
+    const next = baseItems.length;
+    baseItems.push(item);
+    indexOf.set(item, next);
+    map.set(index, next);
+  });
+  const start = baseStyles.indexOf('<cellXfs');
+  const end = baseStyles.indexOf('</cellXfs>') + '</cellXfs>'.length;
+  const open = `<cellXfs count="${baseItems.length}">`;
+  return {
+    styles: `${baseStyles.slice(0, start)}${open}${baseItems.join('')}</cellXfs>${baseStyles.slice(end)}`,
+    map,
+  };
+}
+
+function rewriteStyles(sheetXml: string, map: Map<number, number>) {
+  return sheetXml.replace(/\ss="(\d+)"/g, (full, index) => {
+    const next = map.get(Number(index));
+    return next == null ? full : ` s="${next}"`;
+  });
+}
+
 function rebuildShared(original: string, items: string[]) {
   const declaration = original.startsWith('<?xml') ? original.slice(0, original.indexOf('?>') + 2) : '';
   const open = original.match(/<sst\b[^>]*>/)?.[0];
@@ -207,6 +260,7 @@ async function combinePages(buffers: Buffer[], printArea: string) {
   let typesXml = await base.file('[Content_Types].xml')!.async('string');
   const used = [...relsXml.matchAll(/Id="rId(\d+)"/g)].map((match) => Number(match[1]));
   let nextRid = Math.max(0, ...used) + 1;
+  let stylesXml = await base.file('xl/styles.xml')!.async('string');
 
   for (let index = 1; index < buffers.length; index += 1) {
     const extra = await JSZip.loadAsync(buffers[index]);
@@ -216,8 +270,13 @@ async function combinePages(buffers: Buffer[], printArea: string) {
       map.set(itemIndex, items.length);
       items.push(item);
     });
+    const merged = mergeCellXfs(stylesXml, await extra.file('xl/styles.xml')!.async('string'));
+    stylesXml = merged.styles;
     const sheetName = `sheet${index + 1}.xml`;
-    const sheetXml = rewriteShared(await extra.file('xl/worksheets/sheet1.xml')!.async('string'), map);
+    const sheetXml = rewriteStyles(
+      rewriteShared(await extra.file('xl/worksheets/sheet1.xml')!.async('string'), map),
+      merged.map
+    );
     base.file(`xl/worksheets/${sheetName}`, sheetXml);
     const rels = await extra.file('xl/worksheets/_rels/sheet1.xml.rels')!.async('string');
     base.file(`xl/worksheets/_rels/sheet${index + 1}.xml.rels`, rels);
@@ -244,6 +303,13 @@ async function combinePages(buffers: Buffer[], printArea: string) {
 
   const originalSst = await base.file('xl/sharedStrings.xml')!.async('string');
   base.file('xl/sharedStrings.xml', rebuildShared(originalSst, items));
+  base.file('xl/styles.xml', stylesXml);
+  // 2枚目以降の数式が1枚目の計算順に縛られないよう、計算チェーンは外して Excel に作り直させる
+  if (base.file('xl/calcChain.xml')) {
+    base.remove('xl/calcChain.xml');
+    relsXml = relsXml.replace(/<Relationship\b[^>]*calcChain[^>]*\/>/g, '');
+    typesXml = typesXml.replace(/<Override\b[^>]*calcChain\.xml"[^>]*\/>/g, '');
+  }
   base.file('xl/workbook.xml', workbookXml);
   base.file('xl/_rels/workbook.xml.rels', relsXml);
   base.file('[Content_Types].xml', typesXml);
@@ -258,8 +324,9 @@ export async function buildInvoiceXlsx(template: InvoiceTemplate, draft: Invoice
       branch: toeiBranchName(draft.customerName),
       staff: withSama(draft.staffName),
     };
+    const totals = toeiInvoiceTotals(draft);
     const buffers: Buffer[] = [];
-    for (const page of toeiPages(draft)) buffers.push(await fillToeiPage(bytes, header, page));
+    for (const page of toeiPages(draft)) buffers.push(await fillToeiPage(bytes, header, page, totals));
     return combinePages(buffers, '$A$1:$X$38');
   }
   const width = template.lines.columns.description?.maxChars ?? 18;

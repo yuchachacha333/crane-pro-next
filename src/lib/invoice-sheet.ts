@@ -100,12 +100,37 @@ function closeDateText(iso: string) {
   return `${Number(match[1])}年${Number(match[2])}月${Number(match[3])}日`;
 }
 
+function invoiceSlotCount(source: SheetLayout) {
+  let headerIndex = -1;
+  source.rows.some((row, index) => {
+    if (!headerRoles(row)) return false;
+    headerIndex = index;
+    return true;
+  });
+  if (headerIndex < 0) return 0;
+  let count = 0;
+  for (let index = headerIndex + 1; index < source.rows.length; index++) {
+    if (summaryKind(source.rows[index])) break;
+    count += 1;
+  }
+  return count;
+}
+
+function pageSlices<T>(lines: T[], pageSize: number): T[][] {
+  const size = Math.max(1, pageSize);
+  const pages: T[][] = [];
+  for (let index = 0; index < lines.length; index += size) pages.push(lines.slice(index, index + size));
+  if (!pages.length) pages.push([]);
+  return pages;
+}
+
 export function fillInvoiceLayout(
   source: SheetLayout,
   lines: InvoiceLine[],
   customer: InvoiceCustomer,
   rate = 10,
-  included = false
+  included = false,
+  totalsFrom: InvoiceLine[] = lines
 ) {
   const layout = JSON.parse(JSON.stringify(source)) as SheetLayout;
   for (const row of layout.rows) {
@@ -177,7 +202,7 @@ export function fillInvoiceLayout(
     const siteCol = (roles as Record<string, number> | null)?.site;
     if (machineCol != null && siteCol != null && machineCol !== siteCol && Array.isArray(layout.cols)) {
       const units = (text: string) => Array.from(text).reduce((sum, ch) => sum + (/[\u0000-\u00ff\uff61-\uff9f]/.test(ch) ? 1 : 2), 0);
-      const longest = Math.max(0, ...lines.map((line) => units(String(line.machine || ''))));
+      const longest = Math.max(0, ...totalsFrom.map((line) => units(String(line.machine || ''))));
       const cols = layout.cols as unknown as number[];
       let need = longest * 0.85 + 1.5 - Number(cols[machineCol] || 0);
       for (let c = siteCol; need > 0 && c < siteCol + 3 && c < cols.length; c++) {
@@ -189,7 +214,7 @@ export function fillInvoiceLayout(
     }
   }
   let base = 0;
-  for (const line of lines) {
+  for (const line of totalsFrom) {
     const amount = Number(String(line.amount ?? '').replace(/,/g, ''));
     if (!Number.isNaN(amount)) base += amount;
   }
@@ -221,6 +246,23 @@ export function fillInvoiceLayout(
     }
   }
   return { layout, omitted: Math.max(0, lines.length - slots.length), warning: '' };
+}
+
+/** 明細が用紙の行数を超えたら、合計は全件のまま次の用紙へ続ける */
+export function fillInvoiceLayouts(
+  source: SheetLayout,
+  lines: InvoiceLine[],
+  customer: InvoiceCustomer,
+  rate = 10,
+  included = false
+) {
+  const pages = pageSlices(lines, invoiceSlotCount(source) || lines.length || 1);
+  const filled = pages.map((page) => fillInvoiceLayout(source, page, customer, rate, included, lines));
+  return {
+    layouts: filled.map((page) => page.layout),
+    omitted: 0,
+    warning: filled.find((page) => page.warning)?.warning || '',
+  };
 }
 
 export const SUMITOMO_CUSTOMER_CODES = ['0204', '0232', '0488'];
@@ -259,7 +301,20 @@ function moneyOf(value: number | '') {
   return Number.isFinite(amount) ? comma(amount) : '';
 }
 
-export function fillSumitomoLayout(source: SheetLayout, lines: SumitomoLine[], head: SumitomoHead) {
+function sumitomoSlotCount(source: SheetLayout) {
+  let count = 0;
+  source.rows.forEach((row) => {
+    if (row.cells.some((cell) => cell.text.includes('【機種】'))) count += 1;
+  });
+  return count;
+}
+
+export function fillSumitomoLayout(
+  source: SheetLayout,
+  lines: SumitomoLine[],
+  head: SumitomoHead,
+  totalsFrom: SumitomoLine[] = lines
+) {
   const layout = JSON.parse(JSON.stringify(source)) as SheetLayout;
   const slots: { index: number; machineCol: number; dateCol: number; qtyCol: number; siteIndex: number; siteCol: number }[] = [];
   layout.rows.forEach((row, index) => {
@@ -333,7 +388,7 @@ export function fillSumitomoLayout(source: SheetLayout, lines: SumitomoLine[], h
     }
   }
   let net = 0;
-  for (const line of lines) {
+  for (const line of totalsFrom) {
     if (line.amount !== '') {
       const amount = Number(line.amount);
       if (Number.isFinite(amount)) net += amount;
@@ -397,6 +452,17 @@ export function fillSumitomoLayout(source: SheetLayout, lines: SumitomoLine[], h
     layout,
     omitted: Math.max(0, lines.length - slots.length),
     warning: slots.length ? '' : '明細の欄が見つかりません',
+  };
+}
+
+/** 明細が用紙の行数を超えたら、合計は全件のまま次の用紙へ続ける */
+export function fillSumitomoLayouts(source: SheetLayout, lines: SumitomoLine[], head: SumitomoHead) {
+  const pages = pageSlices(lines, sumitomoSlotCount(source) || lines.length || 1);
+  const filled = pages.map((page) => fillSumitomoLayout(source, page, head, lines));
+  return {
+    layouts: filled.map((page) => page.layout),
+    omitted: 0,
+    warning: filled.find((page) => page.warning)?.warning || '',
   };
 }
 

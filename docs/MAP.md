@@ -70,8 +70,8 @@
 | 給与・残業・20日締め | `src/lib/attendance.ts`。画面は出勤クライアント |
 | 締め日の期間 | `src/lib/billing.ts` の `billingPeriod`。請求画面と給与の両方 |
 | 請求書に出す行・金額 | `src/lib/invoice-data.ts` の `loadInvoiceDraft`。請求画面先頭の `machineUnit`（付帯の二重計上を避ける） |
-| 自社請求書・住友林業・見積のセル | `src/lib/invoice-sheet.ts` の `fillInvoiceLayout` / `fillSumitomoLayout` / `fillQuoteLayout`。プレビューは `src/components/invoice-preview.tsx` |
-| 薩摩建設・東栄住宅の用紙 | `src/lib/invoice-templates.ts`、書き込みは `src/lib/invoice-excel.ts` と `src/lib/invoice-toei.ts` |
+| 自社請求書・住友林業・見積のセル | `src/lib/invoice-sheet.ts` の `fillInvoiceLayouts` / `fillSumitomoLayouts` / `fillQuoteLayout`。明細があふれたら次の用紙へ続け、合計は全件。プレビューは `src/components/invoice-preview.tsx` |
+| 薩摩建設・東栄住宅の用紙 | `src/lib/invoice-templates.ts`、書き込みは `src/lib/invoice-excel.ts` と `src/lib/invoice-toei.ts`。明細があふれたら次の用紙へ続け、請求金額は全明細の合計 |
 | 請求の確認OK・ロック・再出力 | `src/lib/invoice-lock.ts` と請求クライアントの `toggleConfirm` / `markIssued` / `unlockGroup` |
 | 住友林業の締日 | `src/lib/billing.ts` の `billingCloseKey`。00日締めのときだけ請求画面に出す |
 | 配車表・作業指示書・配車依頼書 | `src/components/print-preview.tsx` の `PrintKind`（`board` / `instruction` / `request`） |
