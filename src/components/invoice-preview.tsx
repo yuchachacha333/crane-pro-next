@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react';
 import { createSheetFile, FitPages, LayoutSheet, printSheetPages, shareSheetPages } from '@/components/print-preview';
 import {
-  fillInvoiceLayout,
-  fillSumitomoLayout,
+  fillInvoiceLayouts,
+  fillSumitomoLayouts,
   type InvoiceCustomer,
   type InvoiceLine,
   type SumitomoHead,
@@ -35,7 +35,7 @@ export default function InvoicePreview({
   /** 印刷のあとに次の現場へ進む */
   onNext?: () => void;
 }) {
-  const [layout, setLayout] = useState<SheetLayout | null>(null);
+  const [layouts, setLayouts] = useState<SheetLayout[] | null>(null);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [shareFile, setShareFile] = useState<File | null>(null);
@@ -66,15 +66,15 @@ export default function InvoicePreview({
             jobCode: request.sumitomo.jobCode,
             issueDate: `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`,
           };
-          const filled = fillSumitomoLayout(body.layout as SheetLayout, request.sumitomo.lines, head);
-          filled.layout.center = true;
-          setLayout(filled.layout);
-          setNote(filled.omitted ? `${filled.omitted}件は欄が足りず印字していません。合計は全件です。` : filled.warning);
+          const filled = fillSumitomoLayouts(body.layout as SheetLayout, request.sumitomo.lines, head);
+          for (const layout of filled.layouts) layout.center = true;
+          setLayouts(filled.layouts);
+          setNote(filled.warning);
           return;
         }
-        const filled = fillInvoiceLayout(body.layout as SheetLayout, request.lines, request.customer);
-        setLayout(filled.layout);
-        setNote(filled.omitted ? `${filled.omitted}件は欄が足りず印字していません。合計は全件です。` : filled.warning);
+        const filled = fillInvoiceLayouts(body.layout as SheetLayout, request.lines, request.customer);
+        setLayouts(filled.layouts);
+        setNote(filled.warning);
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message || '請求書のひな形を読めませんでした');
@@ -85,7 +85,7 @@ export default function InvoicePreview({
   }, [requestKey]);
 
   useEffect(() => {
-    if (!layout) return;
+    if (!layouts?.length) return;
     let cancelled = false;
     setShareFile(null);
     const timer = window.setTimeout(() => {
@@ -97,7 +97,7 @@ export default function InvoicePreview({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [layout]);
+  }, [layouts]);
 
   useEffect(() => {
     setPrinted(false);
@@ -148,12 +148,12 @@ export default function InvoicePreview({
         ) : null}
         {note && <p className="mb-3 text-center text-sm font-bold text-amber-800">{note}</p>}
         {error && <p className="text-center font-bold text-rose-700">{error}</p>}
-        {!layout && !error && <p className="text-center font-bold text-slate-700">請求書のひな形を読み込んでいます。</p>}
-        {layout && (
-          <FitPages>
+        {!layouts && !error && <p className="text-center font-bold text-slate-700">請求書のひな形を読み込んでいます。</p>}
+        {layouts?.map((layout, index) => (
+          <FitPages key={index}>
             <LayoutSheet layout={layout} clip />
           </FitPages>
-        )}
+        ))}
       </div>
     </div>
   );

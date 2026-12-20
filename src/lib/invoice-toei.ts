@@ -177,8 +177,30 @@ function lineAmount(row: ToeiRow) {
   return row.qty * row.price;
 }
 
+/** この請求書の全明細。2枚目以降も同じ合計を書く */
+export function toeiInvoiceTotals(draft: InvoiceDraft) {
+  const net = toeiRows(draft).reduce((sum, row) => sum + lineAmount(row), 0);
+  const tax = net * 0.1;
+  return { net, tax, gross: net + tax };
+}
+
+function writeAmount(xml: string, address: string, value: number) {
+  const pattern = new RegExp(`<c r="${address}"([^>/]*?)(?:/>|>([\\s\\S]*?)</c>)`);
+  if (!pattern.test(xml)) throw new Error(`ひな形にセル ${address} がありません`);
+  const shown = value === 0 ? '' : formatNum(value);
+  return xml.replace(pattern, (_full, attrs: string) => {
+    const style = attrs.replace(/\s+t="[^"]*"/g, '');
+    return shown ? `<c r="${address}"${style}><v>${shown}</v></c>` : `<c r="${address}"${style}/>`;
+  });
+}
+
 /** ひな形の数式・書式・図を残したまま、入力欄だけ書く */
-export async function fillToeiPage(template: Buffer, header: { closeDate: string; branch: string; staff: string }, rows: ToeiRow[]) {
+export async function fillToeiPage(
+  template: Buffer,
+  header: { closeDate: string; branch: string; staff: string },
+  rows: ToeiRow[],
+  totals?: { net: number; tax: number; gross: number }
+) {
   const zip = await JSZip.loadAsync(template);
   let sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
   let shared = await zip.file('xl/sharedStrings.xml')!.async('string');
@@ -209,13 +231,22 @@ export async function fillToeiPage(template: Buffer, header: { closeDate: string
     sheet = setCached(sheet, `P${line}`, amount);
   }
 
-  const net = amounts.reduce((sum, value) => sum + value, 0);
-  const tax = net * 0.1;
-  const gross = net + tax;
-  sheet = setCached(sheet, 'P32', net);
-  sheet = setCached(sheet, 'P34', tax);
-  sheet = setCached(sheet, 'N36', gross);
-  sheet = setCached(sheet, 'E19', gross);
+  const pageNet = amounts.reduce((sum, value) => sum + value, 0);
+  const net = totals?.net ?? pageNet;
+  const tax = totals?.tax ?? net * 0.1;
+  const gross = totals?.gross ?? net + tax;
+  if (net === pageNet) {
+    sheet = setCached(sheet, 'P32', net);
+    sheet = setCached(sheet, 'P34', tax);
+    sheet = setCached(sheet, 'N36', gross);
+    sheet = setCached(sheet, 'E19', gross);
+  } else {
+    // 2枚目以降も全明細の合計を出し、Excelの再計算でページ内合計に戻さない
+    sheet = writeAmount(sheet, 'P32', net);
+    sheet = writeAmount(sheet, 'P34', tax);
+    sheet = writeAmount(sheet, 'N36', gross);
+    sheet = writeAmount(sheet, 'E19', gross);
+  }
 
   zip.file('xl/worksheets/sheet1.xml', sheet);
   zip.file('xl/sharedStrings.xml', shared);
