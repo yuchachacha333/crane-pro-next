@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import AppSidebar from '@/components/app-sidebar';
+import AttendancePrint from '@/components/attendance-print';
 import { buildAttendance, overtimeAmount, payrollClosingMonth, payrollPeriod, type AttendanceJob, type OperatorMaster } from '@/lib/attendance';
 import { formatJapaneseMonthDay, getTodayIso, getWeekday } from '@/lib/crane-utils';
 import { getDefaultCompany, supabase } from '@/lib/supabase';
@@ -193,7 +194,8 @@ export default function AttendanceClient() {
   const payKnown = totals.people === 0 || totals.unsetWage !== totals.people;
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col md:flex-row">
+    <>
+    <div className="attendance-screen min-h-screen bg-slate-100 text-slate-900 flex flex-col md:flex-row">
       <AppSidebar active="attendance" />
       <main className="flex-1 min-w-0 p-4 md:p-6">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -223,6 +225,14 @@ export default function AttendanceClient() {
             />
             <button type="button" onClick={() => setMonth(shiftMonth(month, 1))} className="h-14 w-12 shrink-0 rounded-2xl border-2 border-slate-400 bg-white text-xl font-black sm:w-14">
               ▶
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              disabled={loading || active.length === 0}
+              className="h-14 shrink-0 rounded-2xl border-2 border-slate-800 bg-slate-900 px-4 text-base font-black text-white disabled:border-slate-300 disabled:bg-slate-300"
+            >
+              印刷事項
             </button>
           </div>
         </div>
@@ -437,5 +447,14 @@ export default function AttendanceClient() {
         </section>
       </main>
     </div>
+    {period && (
+      <AttendancePrint
+        companyName={companyName || ''}
+        monthLabel={`${Number(period.end.slice(5, 7))}月度`}
+        periodLabel={`${formatJapaneseMonthDay(period.start)}〜${formatJapaneseMonthDay(period.end)}`}
+        people={active}
+      />
+    )}
+    </>
   );
 }
