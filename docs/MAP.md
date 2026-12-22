@@ -68,6 +68,7 @@
 | 庸車の支払額 | `src/lib/purchase-price.ts`。配車モーダルの hire タブと `src/app/payables/payables-client.tsx` |
 | 売上の自社／外注の分け方 | `src/lib/sales-split.ts` の `splitSales`。表示は売上画面と `src/components/sales-trend.tsx` |
 | 給与・残業・20日締め | `src/lib/attendance.ts`。画面は出勤クライアント |
+| 出勤・給与の印刷 | 出勤クライアントの「印刷事項」。用紙は `src/components/attendance-print.tsx`。従業員1人1枚。上に合計、下に日付の内訳 |
 | 締め日の期間 | `src/lib/billing.ts` の `billingPeriod`。請求画面と給与の両方 |
 | 請求書に出す行・金額 | `src/lib/invoice-data.ts` の `loadInvoiceDraft`。請求画面先頭の `machineUnit`（付帯の二重計上を避ける） |
 | 自社請求書・住友林業・見積のセル | `src/lib/invoice-sheet.ts` の `fillInvoiceLayouts` / `fillSumitomoLayouts` / `fillQuoteLayout`。明細があふれたら次の用紙へ続け、合計は全件。プレビューは `src/components/invoice-preview.tsx` |
@@ -156,6 +157,7 @@
 - 配車表・作業指示書・配車依頼書: `print-preview.tsx` が `/api/print/layout?file=` でレイアウトを取り、文字を載せる。配車表のお客様欄は社名の下に担当者を「○○様」で出す。Excel の配車表（`dispatch-export.ts`）も同じ。
 - 自社請求書・住友林業・見積: `invoice-sheet.ts` が同じ仕組みでセルを埋める。
 - 薩摩建設・東栄住宅: `invoice-excel.ts` が xlsx を書き、PC の補助プログラム（`127.0.0.1:3100`、応答 `ok v2`）が PDF にする。入れ物は `/api/invoices/helper` と `scripts/invoice-pdf-helper.ps1`。
+- 出勤・給与: 出勤クライアントの「印刷事項」が、選んでいる月度を従業員1人1枚で印刷する。上に日勤・夜勤・残業・給与・稼いだ額、下に日付ごとの内訳。30日までは1枚に収める。
 
 ## API
 
