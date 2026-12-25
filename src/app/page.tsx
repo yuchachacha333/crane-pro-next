@@ -870,10 +870,69 @@ export default function CraneProApp() {
     showToast(`「${name}」を付帯マスタに登録しました`);
   };
   // 詳細モーダルの保存
+  const saveLockedPurchase = async () => {
+    if (!selectedJob || !companyId) return;
+    setSavingJob(true);
+    let purchaseError = '';
+    if (selectedJob.supplier_name) {
+      const purchaseSave = await supabase
+        .from('dispatches')
+        .update({ purchase_amount: selectedJob.purchase_amount ?? null })
+        .eq('id', selectedJob.id);
+      if (purchaseSave.error && /purchase_amount/i.test(purchaseSave.error.message)) {
+        if (selectedJob.purchase_amount != null) purchaseError = '仕入金額を保存するには、Supabaseで supabase/dispatch_purchase.sql を実行してください';
+      } else if (purchaseSave.error) {
+        purchaseError = invoiceLockMessage(purchaseSave.error.message) || purchaseSave.error.message;
+        if (/invoice_locked/i.test(purchaseSave.error.message)) {
+          purchaseError = '仕入金額を保存するには、Supabaseで supabase/invoice_lock_purchase.sql を実行してください';
+        }
+      }
+    }
+    const validPurchaseExtras = selectedJob.supplier_name
+      ? purchaseExtras.filter((e) => e.item_name.trim() !== '' || Number(e.unit_price || 0) !== 0)
+      : [];
+    const removed = await supabase.from('dispatch_purchase_extras').delete().eq('dispatch_id', selectedJob.id);
+    if (removed.error) {
+      purchaseError =
+        invoiceLockMessage(removed.error.message) ||
+        (/invoice_locked/i.test(removed.error.message)
+          ? '支払付帯を保存するには、Supabaseで supabase/invoice_lock_purchase.sql を実行してください'
+          : removed.error.message);
+    } else if (validPurchaseExtras.length > 0) {
+      const extraSave = await supabase.from('dispatch_purchase_extras').insert(
+        validPurchaseExtras.map((e, idx) => ({
+          company_id: companyId,
+          dispatch_id: selectedJob.id,
+          item_name: e.item_name,
+          quantity: Number(e.quantity || 0),
+          unit: e.unit,
+          unit_price: Number(e.unit_price || 0),
+          amount: Number(e.quantity || 0) * Number(e.unit_price || 0),
+          notes: e.notes,
+          sort_order: idx,
+        }))
+      );
+      if (extraSave.error) {
+        purchaseError =
+          invoiceLockMessage(extraSave.error.message) ||
+          (/invoice_locked/i.test(extraSave.error.message)
+            ? '支払付帯を保存するには、Supabaseで supabase/invoice_lock_purchase.sql を実行してください'
+            : extraSave.error.message);
+      }
+    }
+    setSavingJob(false);
+    if (purchaseError) {
+      showToast(purchaseError);
+      return;
+    }
+    showToast('仕入金額と支払付帯を保存しました');
+    fetchDispatches();
+  };
+
   const saveJobModal = async () => {
     if (!selectedJob || !companyId) return;
     if (lockedIdsRef.current.has(selectedJob.id)) {
-      showToast(INVOICE_LOCK_MESSAGE);
+      await saveLockedPurchase();
       return;
     }
     if (!selectedJob.is_cancelled && !selectedJob.is_day_off) {
@@ -1269,7 +1328,7 @@ export default function CraneProApp() {
   // 仕入金額は「庸車先 × 機種」ごとに、いちばん新しい入力値を使う
   const rememberPurchase = (row: DispatchRecord, supplierCode: string, supplierName: string) => {
     const model = String(row.requested_model || '').trim();
-    if (!companyId || !supplierName.trim() || !model || row.purchase_amount != null || lockedIdsRef.current.has(row.id)) return;
+    if (!companyId || !supplierName.trim() || !model || row.purchase_amount != null) return;
     void (async () => {
       const amount = await latestPurchaseAmount(companyId, supplierCode, supplierName, model, row.id);
       if (amount == null) return;
@@ -2529,7 +2588,7 @@ export default function CraneProApp() {
             {/* モーダルボディ */}
             <div className="p-5 overflow-y-auto space-y-5 flex-1">
               {jobTab === 'sales' && (
-                <>
+                <div className={lockedIds.has(selectedJob.id) ? 'pointer-events-none opacity-70' : undefined}>
                   {/* 作業時間セクション（休憩1時間自動控除） */}
                   <div className="bg-white p-4 rounded-xl border border-slate-200">
                     <h3 className="font-extrabold text-sm text-slate-800 mb-1">作業時間</h3>
@@ -2769,7 +2828,7 @@ export default function CraneProApp() {
                       className="w-full resize-y whitespace-pre-wrap break-words p-3 rounded-xl border border-slate-300 font-bold"
                     />
                   </div>
-                </>
+                </div>
               )}
 
               {jobTab === 'hire' && (
@@ -2802,7 +2861,7 @@ export default function CraneProApp() {
                       オペレーターを入れると作業指示書、庸車を入れると配車依頼書を出せます。
                     </p>
                   ) : null}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className={`grid grid-cols-1 md:grid-cols-2 gap-3 ${lockedIds.has(selectedJob.id) ? '[&>*]:pointer-events-none [&>*]:opacity-70' : ''}`}>
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">作業日（日付変更）</label>
                       <input
@@ -2933,7 +2992,7 @@ export default function CraneProApp() {
                             if (name && selectedJob.purchase_amount == null && companyId) {
                               const model = selectedJob.requested_model || '';
                               void latestPurchaseAmount(companyId, hit?.code || '', name, model, selectedJob.id).then(async (amount) => {
-                                if (amount == null || lockedIdsRef.current.has(selectedJob.id)) return;
+                                if (amount == null) return;
                                 const saved = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', selectedJob.id).eq('company_id', companyId);
                                 if (saved.error) return;
                                 setSelectedJob((current) =>
@@ -2955,7 +3014,7 @@ export default function CraneProApp() {
                         />
                       </div>
                       {String(selectedJob.supplier_name || '').trim() ? (
-                        <div className="min-w-0">
+                        <div className="min-w-0 !pointer-events-auto !opacity-100">
                           <label className="block text-xs font-bold text-slate-600 mb-1">仕入金額（税抜）</label>
                           <input
                             type="number"
@@ -2971,7 +3030,7 @@ export default function CraneProApp() {
                       ) : null}
                     </div>
                     {String(selectedJob.supplier_name || '').trim() ? (
-                      <div className="md:col-span-2 min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="md:col-span-2 min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3 !pointer-events-auto !opacity-100">
                         <div className="mb-2 flex items-center justify-between gap-2">
                           <h4 className="text-xs font-extrabold text-slate-700">支払付帯明細（残業・鉄板・高速代など）</h4>
                           <button
@@ -3130,11 +3189,11 @@ export default function CraneProApp() {
               </button>
               <button
                 onClick={saveJobModal}
-                disabled={savingJob || lockedIds.has(selectedJob.id)}
+                disabled={savingJob}
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-teal-700 text-white font-bold text-sm hover:bg-teal-800 disabled:opacity-50"
               >
                 <Save className="w-4 h-4" />
-                {savingJob ? '保存中...' : 'この内容を保存'}
+                {savingJob ? '保存中...' : lockedIds.has(selectedJob.id) ? '仕入を保存' : 'この内容を保存'}
               </button>
             </div>
           </div>

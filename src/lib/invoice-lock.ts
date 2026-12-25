@@ -1,6 +1,6 @@
 /** 請求書を出したあとの配車を、画面とデータベースの両方で止めるときの文言 */
 export const INVOICE_LOCK_MESSAGE =
-  'この配車は請求書を出したあとのため、ロックを外すまで変更できません。請求・締め集計の「ロックを外す」から外せます。';
+  'この配車は請求書を出したあとのため、売上と配車はロックを外すまで変更できません。仕入金額と支払付帯は直せます。ロックは請求・締め集計から外せます。';
 
 export function invoiceLockMessage(error: string): string {
   return /invoice_locked/i.test(error) ? INVOICE_LOCK_MESSAGE : '';

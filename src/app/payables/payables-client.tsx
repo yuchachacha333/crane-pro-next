@@ -376,7 +376,11 @@ export default function PayablesClient() {
     await enqueue(`extras:${rowId}`, async () => {
       const removed = await supabase.from('dispatch_purchase_extras').delete().eq('dispatch_id', rowId).eq('company_id', companyId);
       if (removed.error) {
-        setError(removed.error.message);
+        setError(
+          /invoice_locked/i.test(removed.error.message)
+            ? '支払付帯を保存するには、Supabaseで supabase/invoice_lock_purchase.sql を実行してください'
+            : removed.error.message
+        );
         return;
       }
       if (lines.length > 0) {
@@ -394,7 +398,11 @@ export default function PayablesClient() {
           }))
         );
         if (added.error) {
-          setError(added.error.message);
+          setError(
+            /invoice_locked/i.test(added.error.message)
+              ? '支払付帯を保存するには、Supabaseで supabase/invoice_lock_purchase.sql を実行してください'
+              : added.error.message
+          );
           return;
         }
       }
@@ -407,7 +415,11 @@ export default function PayablesClient() {
     if (savedAmounts.current.get(row.id) === amount) return;
     const res = await supabase.from('dispatches').update({ purchase_amount: amount }).eq('id', row.id).eq('company_id', companyId);
     if (res.error) {
-      setError(invoiceLockMessage(res.error.message) || (/purchase_amount/i.test(res.error.message) ? AMOUNT_HINT : res.error.message));
+      setError(
+        /invoice_locked/i.test(res.error.message)
+          ? '仕入金額を保存するには、Supabaseで supabase/invoice_lock_purchase.sql を実行してください'
+          : invoiceLockMessage(res.error.message) || (/purchase_amount/i.test(res.error.message) ? AMOUNT_HINT : res.error.message)
+      );
       const previous = savedAmounts.current.get(row.id) ?? null;
       const reverted = rowsRef.current.map((item) => (item.id === row.id ? { ...item, purchase_amount: previous } : item));
       rowsRef.current = reverted;

@@ -60,12 +60,45 @@ function siteLabel(name: string | null | undefined) {
   return String(name || '').trim() || '現場未入力';
 }
 
+function siteJobKey(siteName: string) {
+  return `name:${siteLabel(siteName)}`;
+}
+
+async function savedStaffName(
+  db: Awaited<ReturnType<typeof createServerSupabase>>,
+  companyId: string,
+  code: string,
+  start: string,
+  close: string,
+  siteName: string
+) {
+  const choiceRes = await db
+    .from('invoice_staff_choices')
+    .select('customer_code, job_key, staff_name, close_key')
+    .eq('company_id', companyId)
+    .eq('period_start', start);
+  if (choiceRes.error) return '';
+  const wantedKey = siteJobKey(siteName);
+  const rows = (choiceRes.data ?? []) as {
+    customer_code?: string | null;
+    job_key?: string | null;
+    staff_name?: string | null;
+    close_key?: string | null;
+  }[];
+  const matched = rows.filter(
+    (row) => sameCode(String(row.customer_code || ''), code) && String(row.job_key || '') === wantedKey
+  );
+  const preferred = close ? matched.find((row) => String(row.close_key || '') === close) : undefined;
+  return personKey(String((preferred ?? matched[0])?.staff_name || ''));
+}
+
 export async function loadInvoiceDraft(
   _template: InvoiceTemplate,
   code: string,
   start: string,
   end: string,
-  siteName?: string
+  siteName?: string,
+  close?: string
 ): Promise<InvoiceDraft> {
   const db = await createServerSupabase();
   const companyId = await getDefaultCompanyId(db);
@@ -247,7 +280,11 @@ export async function loadInvoiceDraft(
   }
 
   const sites = [...new Set(jobs.map((job) => siteLabel(job.site_name)))];
-  const staffName = staffNameOf(jobs, String(named.sales_staff_name || ''));
+  const savedStaff =
+    _template.id === 'satsuma' && wantedSite
+      ? await savedStaffName(db, companyId, code, start, String(close || ''), wantedSite)
+      : '';
+  const staffName = savedStaff || staffNameOf(jobs, String(named.sales_staff_name || ''));
   let staffEmail = '';
   const contactRes = await db
     .from('customer_contacts')
