@@ -11,7 +11,7 @@ import { gmailComposeUrl } from '@/lib/gmail-compose';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
 import { isSumitomoCustomer, type InvoiceLine, type SumitomoLine } from '@/lib/invoice-sheet';
 import { invoiceConfirmLabel, invoiceLockMessage, invoiceOutputLabel, invoiceReady, type InvoiceOutputCounts } from '@/lib/invoice-lock';
-import { invoiceTemplateFor, isPerSiteTemplate } from '@/lib/invoice-templates';
+import { invoiceTemplateFor, isPerSiteTemplate, isSatsumaCustomer } from '@/lib/invoice-templates';
 import { zipStored } from '@/lib/zip-files';
 import type { SheetLayout } from '@/lib/sheet-layout';
 import { getDefaultCompanyId, supabase } from '@/lib/supabase';
@@ -135,6 +135,7 @@ function packByJobCode(rows: BillJob[], labelOf: (code: string) => { name: strin
 }
 
 const CONFIRM_HINT = '確認OKを保存するには、Supabaseで supabase/invoice_confirmations.sql を実行してください';
+const STAFF_HINT = '担当者の選択を残すには、Supabaseで supabase/invoice_staff_choices.sql を実行してください';
 
 function excelFail(text: string) {
   if (/応答しない|準備が遅れ/.test(text)) {
@@ -215,6 +216,7 @@ export default function BillingClient() {
   const [close, setClose] = useState('');
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [contactNames, setContactNames] = useState<Record<string, string[]>>({});
+  const [staffChoices, setStaffChoices] = useState<Record<string, string>>({});
   const [models, setModels] = useState<
     { name: string; standard_price_a: number | null; night_standard_price: number | null; unit_name?: string | null }[]
   >([]);
@@ -306,8 +308,11 @@ export default function BillingClient() {
           for (const row of contactRes.data ?? []) {
             const code = String(row.customer_code || '').trim();
             const name = String(row.name || '').replace(/様$/, '').trim();
-            if (code && name) (byCustomer[code] ??= []).push(name);
+            if (!code || !name) continue;
+            const list = (byCustomer[code] ??= []);
+            if (!list.includes(name)) list.push(name);
           }
+          for (const list of Object.values(byCustomer)) list.sort((a, b) => a.localeCompare(b, 'ja'));
           setContactNames(byCustomer);
         }
         const modelRes = await supabase
@@ -814,7 +819,7 @@ export default function BillingClient() {
 
   async function loadTemplateLayouts(group: Group, siteName?: string) {
     if (!period) throw new Error('対象期間がありません');
-    const params = new URLSearchParams({ code: group.code, start: period.start, end: period.end });
+    const params = new URLSearchParams({ code: group.code, start: period.start, end: period.end, close });
     if (siteName) params.set('site', siteName);
     const response = await fetch(`/api/invoices/layout?${params}`);
     if (!response.ok) {
@@ -904,6 +909,26 @@ export default function BillingClient() {
           }
           return { ...next, ...kept };
         });
+      });
+    supabase
+      .from('invoice_staff_choices')
+      .select('customer_code, job_key, staff_name')
+      .eq('company_id', companyId)
+      .eq('period_start', period.start)
+      .eq('close_key', close)
+      .then(({ data, error: staffError }) => {
+        if (cancelled) return;
+        if (staffError) {
+          if (/invoice_staff_choices|schema cache/i.test(staffError.message)) setError(STAFF_HINT);
+          return;
+        }
+        const next: Record<string, string> = {};
+        for (const row of data ?? []) {
+          const name = String(row.staff_name || '').replace(/様$/, '').trim();
+          if (!name) continue;
+          next[issueKey(String(row.customer_code || ''), String(row.job_key || ''))] = name;
+        }
+        setStaffChoices(next);
       });
     return () => {
       cancelled = true;
@@ -1080,6 +1105,93 @@ export default function BillingClient() {
     return unit.jobIds.some((id) => lockedIds.has(id));
   }
 
+  function lockByUnit(group: Group) {
+    return bySite(group) || detail?.mode === 'site';
+  }
+
+  function namesForCustomer(code: string) {
+    const names: string[] = [];
+    for (const [key, list] of Object.entries(contactNames)) {
+      if (!sameCode(key, code)) continue;
+      for (const name of list) if (!names.includes(name)) names.push(name);
+    }
+    return names.sort((a, b) => a.localeCompare(b, 'ja'));
+  }
+
+  function staffChoiceOf(code: string, jobKey: string) {
+    const direct = staffChoices[issueKey(code, jobKey)];
+    if (direct) return direct;
+    const found = Object.entries(staffChoices).find(([key, name]) => {
+      const [savedCode, savedJob] = key.split('|');
+      return Boolean(name) && sameCode(savedCode || '', code) && savedJob === jobKey;
+    });
+    return found?.[1] || '';
+  }
+
+  function staffOfSite(group: Group, site: SiteGroup) {
+    return staffChoiceOf(group.code, siteJobKey(site)) || pickContact(site.jobs);
+  }
+
+  async function saveStaffChoice(group: Group, site: SiteGroup, staffName: string) {
+    const scope = recordScope(group.code);
+    const name = staffName.replace(/様$/, '').trim();
+    if (!scope || !companyId || !name) return;
+    const jobKey = siteJobKey(site);
+    const key = issueKey(group.code, jobKey);
+    const previous = staffChoices[key] || '';
+    setStaffChoices((current) => ({ ...current, [key]: name }));
+    const { error: saveError } = await supabase.from('invoice_staff_choices').upsert(
+      {
+        company_id: companyId,
+        period_start: scope.periodStart,
+        close_key: scope.closeKey,
+        customer_code: group.code,
+        job_key: jobKey,
+        staff_name: name,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'company_id,period_start,close_key,customer_code,job_key' }
+    );
+    if (saveError) {
+      setStaffChoices((current) => {
+        const next = { ...current };
+        if (previous) next[key] = previous;
+        else delete next[key];
+        return next;
+      });
+      setError(/invoice_staff_choices|schema cache/i.test(saveError.message) ? STAFF_HINT : saveError.message);
+      return;
+    }
+    setError('');
+    setNotice(`${site.name} の担当者を ${name} にしました`);
+  }
+
+  function staffSelect(group: Group, site: SiteGroup) {
+    if (!isSatsumaCustomer(group.name, group.code)) return null;
+    const names = namesForCustomer(group.code);
+    const current = staffOfSite(group, site);
+    if (current && !names.includes(current)) names.unshift(current);
+    const locked = unitLocked(siteUnit(group, site));
+    return (
+      <label className="ml-2 inline-flex items-center gap-1 text-xs font-black text-slate-700">
+        担当者
+        <select
+          value={current}
+          disabled={locked || names.length === 0}
+          onChange={(event) => void saveStaffChoice(group, site, event.target.value)}
+          className="h-8 max-w-44 rounded-lg border border-slate-400 bg-white px-2 text-sm font-black text-slate-900 disabled:bg-slate-100"
+        >
+          {current ? null : <option value="">担当者を選ぶ</option>}
+          {names.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
   async function toggleConfirm(group: Group, unit: OutputUnit) {
     const scope = recordScope(group.code);
     if (!scope || !companyId || unitLocked(unit)) return;
@@ -1126,23 +1238,24 @@ export default function BillingClient() {
     }
   }
 
-  async function unlockGroup(group: Group) {
+  async function unlockJobs(group: Group, ids: string[], jobKeys: string[], confirmText: string, doneText: string) {
     const scope = recordScope(group.code);
-    if (!scope || !companyId) return;
-    if (!window.confirm('この得意先のロックを外します。直したあとは、もう一度確認OKを付けてから請求書を出してください。')) return;
-    const ids = group.jobs.map((job) => job.id);
+    if (!scope || !companyId || ids.length === 0) return;
+    if (!window.confirm(confirmText)) return;
     const { error: lockError } = await supabase.from('dispatch_invoice_locks').delete().eq('company_id', companyId).in('dispatch_id', ids);
     if (lockError) {
       setError(/dispatch_invoice_locks|schema cache/i.test(lockError.message) ? CONFIRM_HINT : lockError.message);
       return;
     }
-    const { error: confirmError } = await supabase
+    let confirmQuery = supabase
       .from('invoice_confirmations')
       .delete()
       .eq('company_id', companyId)
       .eq('period_start', scope.periodStart)
       .eq('close_key', scope.closeKey)
       .eq('customer_code', group.code);
+    if (jobKeys.length === 1) confirmQuery = confirmQuery.eq('job_key', jobKeys[0]);
+    const { error: confirmError } = await confirmQuery;
     if (confirmError) {
       setError(/invoice_confirmations|schema cache/i.test(confirmError.message) ? CONFIRM_HINT : confirmError.message);
     }
@@ -1153,10 +1266,43 @@ export default function BillingClient() {
     });
     setConfirmed((current) => {
       const next = { ...current };
-      for (const unit of unitsOf(group)) delete next[issueKey(group.code, unit.jobKey)];
+      for (const jobKey of jobKeys) delete next[issueKey(group.code, jobKey)];
       return next;
     });
-    setNotice('ロックを外しました。直したあとは、確認OKを付けてから請求書を出してください。');
+    setNotice(doneText);
+  }
+
+  async function unlockGroup(group: Group) {
+    await unlockJobs(
+      group,
+      group.jobs.map((job) => job.id),
+      unitsOf(group).map((unit) => unit.jobKey),
+      'この得意先のロックを外します。直したあとは、もう一度確認OKを付けてから請求書を出してください。',
+      'ロックを外しました。直したあとは、確認OKを付けてから請求書を出してください。'
+    );
+  }
+
+  async function unlockUnit(group: Group, unit: OutputUnit) {
+    await unlockJobs(
+      group,
+      unit.jobIds,
+      [unit.jobKey],
+      `「${unit.label}」のロックを外します。直したあとは、もう一度確認OKを付けてから請求書を出してください。`,
+      `「${unit.label}」のロックを外しました。直したあとは、確認OKを付けてから請求書を出してください。`
+    );
+  }
+
+  function unitUnlockButton(group: Group, unit: OutputUnit) {
+    if (!unitLocked(unit)) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => void unlockUnit(group, unit)}
+        className="mr-2 h-8 rounded-lg border-2 border-slate-900 bg-white px-3 text-xs font-extrabold text-slate-900"
+      >
+        ロックを外す
+      </button>
+    );
   }
 
   async function setSumitomoPrinted(group: Group, site: SiteGroup, printed: boolean) {
@@ -1345,11 +1491,7 @@ export default function BillingClient() {
     const counts = countsOf(group);
     const ready = invoiceReady(counts);
     if (perSiteOnly) {
-      return groupLocked(group) ? (
-        <button type="button" onClick={() => void unlockGroup(group)} className="h-9 rounded-lg border-2 border-slate-900 bg-white px-3 text-sm font-extrabold text-slate-900">
-          ロックを外す
-        </button>
-      ) : null;
+      return null;
     }
     return (
       <>
@@ -1395,7 +1537,7 @@ export default function BillingClient() {
             {pdfMode === 'mail' ? '作成しています' : 'Gmailで開く'}
           </button>
         ) : null}
-        {groupLocked(group) ? (
+        {groupLocked(group) && !lockByUnit(group) ? (
           <button type="button" onClick={() => void unlockGroup(group)} className="h-9 rounded-lg border-2 border-slate-900 bg-white px-3 text-sm font-extrabold text-slate-900">
             ロックを外す
           </button>
@@ -2071,7 +2213,11 @@ export default function BillingClient() {
                               {siteOutputButtons(selected, site)}
                               {sumitomoOutputButton(selected, site, index)}
                               {detail?.mode === 'site' ? plainSiteOutput(selected, site) : null}
+                              {lockByUnit(selected) && !isSumitomoCustomer(selected.code, selected.name)
+                                ? unitUnlockButton(selected, siteUnit(selected, site, index))
+                                : null}
                               {siteHeading(site)}
+                              {staffSelect(selected, site)}
                               {(bySite(selected) || detail?.mode === 'site') && !isSumitomoCustomer(selected.code, selected.name) ? (
                                 <span className="ml-2">{issueBadge(selected.code, siteJobKey(site))}</span>
                               ) : null}
@@ -2158,6 +2304,7 @@ export default function BillingClient() {
                       return (
                         <li key={`${site.name}:${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
                           <span className="min-w-0 flex-1 basis-44 text-sm font-bold text-slate-900">{site.name}</span>
+                          {staffSelect(group, site)}
                           <span className="w-24 shrink-0 text-right text-sm font-black tabular-nums text-slate-900">{money(site.amount)}</span>
                           {issueBadge(group.code, siteJobKey(site)) ? (
                             <span className="flex w-full shrink-0 items-center sm:w-44">{issueBadge(group.code, siteJobKey(site))}</span>
@@ -2167,6 +2314,7 @@ export default function BillingClient() {
                           <span className={`shrink-0 text-xs font-black ${confirmed[issueKey(group.code, siteJobKey(site))] ? 'text-teal-800' : 'text-amber-800'}`}>
                             {confirmed[issueKey(group.code, siteJobKey(site))] ? '確認OK' : '未確認'}
                           </span>
+                          {lockByUnit(group) ? unitUnlockButton(group, unitFor(group, site)!) : null}
                           {siteOutputButtons(group, site)}
                         </li>
                       );

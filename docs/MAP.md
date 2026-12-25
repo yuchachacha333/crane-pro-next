@@ -65,15 +65,15 @@
 | 今日やることの件数・対象期間・画面での操作 | `src/lib/today-tasks.ts` の `loadTodayTasks`。画面は today クライアント。未配車はオペか庸車、未送付は送付済み、単価と仕入は金額保存、請求は明細を見て確認OK |
 | 詳細モーダルの項目 | `openJobModal` と `saveJobModal`、該当タブの JSX |
 | 単価の自動入力 | `src/lib/sales-price.ts` の `resolveBasePrice`。画面側は `salesPriceFor` / `commitAutoPrice` |
-| 庸車の支払額 | `src/lib/purchase-price.ts`。配車モーダルの hire タブと `src/app/payables/payables-client.tsx` |
+| 庸車の支払額 | `src/lib/purchase-price.ts`。配車モーダルの hire タブと `src/app/payables/payables-client.tsx`。請求ロック後も仕入金額と支払付帯は直せる |
 | 売上の自社／外注の分け方 | `src/lib/sales-split.ts` の `splitSales`。表示は売上画面と `src/components/sales-trend.tsx` |
 | 給与・残業・20日締め | `src/lib/attendance.ts`。画面は出勤クライアント |
 | 出勤・給与の印刷 | 出勤クライアントの「印刷事項」。用紙は `src/components/attendance-print.tsx`。従業員1人1枚。上に合計、下に日付の内訳 |
 | 締め日の期間 | `src/lib/billing.ts` の `billingPeriod`。請求画面と給与の両方 |
 | 請求書に出す行・金額 | `src/lib/invoice-data.ts` の `loadInvoiceDraft`。請求画面先頭の `machineUnit`（付帯の二重計上を避ける） |
 | 自社請求書・住友林業・見積のセル | `src/lib/invoice-sheet.ts` の `fillInvoiceLayouts` / `fillSumitomoLayouts` / `fillQuoteLayout`。明細があふれたら次の用紙へ続け、合計は全件。プレビューは `src/components/invoice-preview.tsx` |
-| 薩摩建設・東栄住宅の用紙 | `src/lib/invoice-templates.ts`、書き込みは `src/lib/invoice-excel.ts` と `src/lib/invoice-toei.ts`。明細があふれたら次の用紙へ続け、請求金額は全明細の合計 |
-| 請求の確認OK・ロック・再出力 | `src/lib/invoice-lock.ts` と請求クライアントの `toggleConfirm` / `markIssued` / `unlockGroup` |
+| 薩摩建設・東栄住宅の用紙 | `src/lib/invoice-templates.ts`、書き込みは `src/lib/invoice-excel.ts` と `src/lib/invoice-toei.ts`。明細があふれたら次の用紙へ続け、請求金額は全明細の合計。薩摩建設の担当者は現場名の右のプルダウンで選び、`invoice_staff_choices` に残す |
+| 請求の確認OK・ロック・再出力 | `src/lib/invoice-lock.ts` と請求クライアントの `toggleConfirm` / `markIssued` / `unlockGroup` / `unlockUnit`。現場ごとの請求は、その現場だけロックし、その現場だけ外す |
 | 住友林業の締日 | `src/lib/billing.ts` の `billingCloseKey`。00日締めのときだけ請求画面に出す |
 | 配車表・作業指示書・配車依頼書 | `src/components/print-preview.tsx` の `PrintKind`（`board` / `instruction` / `request`） |
 | マスタの項目・必須・選択肢 | `src/lib/master-forms.ts` の `MASTER_FORMS`。画面の並びだけならマスタクライアント |
@@ -109,13 +109,14 @@
 - 現場が入っている行は休み（`is_day_off`）にできない。
 - 同じ日のオペレータ・庸車先・現場の重複は `duplicateHits`。キャンセルと休みは対象外。
 - 客先の現場コードは `client_job_code`。現場マスタの自動コードとは別。東栄住宅・住友林業・群峰アクシアの請求書に出す。
-- 請求書を出した配車は `dispatch_invoice_locks` で編集不可。外すのは請求画面の「ロックを外す」。DB のエラー `invoice_locked` は `invoiceLockMessage` の文言にする。
+- 請求書を出した配車は `dispatch_invoice_locks` で編集不可。現場ごとの請求は、その現場の配車だけロックする。外すのもその現場だけ。売上と配車はロック中も触れない。仕入金額（`purchase_amount`）と支払付帯（`dispatch_purchase_extras`）はロック後も直せる。DB のエラー `invoice_locked` は `invoiceLockMessage` の文言にする。
 - 会社名のゆれ（㈱と株式会社など）は `src/lib/party-name.ts`。コードの先頭ゼロ違いは `sameCode`。
 
 請求の単位:
 
 - 得意先の `closing_day`。28以上と「末」は末日。0 は `00` で、その月の1日〜末日。
 - 出す前に確認OK（`invoice_confirmations`）。出した記録は印刷と送付で別（`invoice_issues`）。
+- 薩摩建設は現場ごとに、担当者マスタの全員から請求担当者を選べる。選んだ人は請求書の担当者欄、メールの宛名、宛先に使う。保存先は `invoice_staff_choices`。未選択のときは、その現場の配車で件数が多い担当者。
 - 用紙の選び方: 住友林業コード `0204` `0232` `0488` は住友林業の用紙。名前に「薩摩建設」「東栄住宅」を含む得意先は指定用紙で現場ごと。それ以外は自社請求書。
 - 住友林業ホームエンジニアリング（コード `0204` `0232` `0488`、またはその名前）の請求締日は常に `00`。マスタが20日でも20日締めには出さない。画面に出すのは00日締めを選んだときだけで、未印刷の工事は月をまたいで残る。確認・印刷記録は `SUMITOMO_PERIOD`（`2000-01-01`）と `SUMITOMO_CLOSE`（`open`）。合計請求金額は税込（`fillSumitomoLayout`）。10%対象と明細の合計は税抜のまま。
 
@@ -144,6 +145,7 @@
 | `dispatch_invoice_locks` | 請求後の編集禁止 | 請求 |
 | `invoice_confirmations` | 確認OK | 請求 |
 | `invoice_issues` | 印刷した／送った | 請求 |
+| `invoice_staff_choices` | 薩摩建設の現場ごとの請求担当者 | 請求 |
 | `supplier_invoice_checks` | 仕入先請求の月次総額 | 庸車支払 |
 | `quotes` | 見積。明細は `lines` jsonb | 見積 |
 | `map_pin_overrides` | 現場マスタに無い住所のピン | 白地図 |
