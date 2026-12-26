@@ -29,6 +29,24 @@ export function closeLabel(key: string): string {
   return `${key}日締め`;
 }
 
+function closeDayNumber(key: string, monthEnd: number) {
+  if (key === 'end') return monthEnd;
+  if (key === '00') return 0;
+  return Number(key);
+}
+
+/** 今日を過ぎていない、いちばん近い締め。25日を過ぎたら末日締め、のように次へ進む。 */
+export function nextOpenClose(keys: string[], today = new Date()): string {
+  const choices = keys.filter(Boolean);
+  if (!choices.length) return '';
+  const monthEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  const day = today.getDate();
+  const ordered = [...choices].sort((a, b) => closeDayNumber(a, monthEnd) - closeDayNumber(b, monthEnd));
+  const dated = ordered.filter((key) => key !== '00');
+  const upcoming = dated.filter((key) => closeDayNumber(key, monthEnd) >= day);
+  return upcoming[0] || dated[0] || ordered[0];
+}
+
 function lastDay(year: number, month: number): number {
   return new Date(year, month, 0).getDate();
 }

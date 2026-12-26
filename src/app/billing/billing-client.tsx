@@ -5,7 +5,7 @@ import { Download, Pencil } from 'lucide-react';
 import AppSidebar from '@/components/app-sidebar';
 import InvoicePreview from '@/components/invoice-preview';
 import TemplateInvoice from '@/components/template-invoice';
-import { SUMITOMO_CLOSE, SUMITOMO_PERIOD, billingCloseKey, billingPeriod, closeLabel } from '@/lib/billing';
+import { SUMITOMO_CLOSE, SUMITOMO_PERIOD, billingCloseKey, billingPeriod, closeLabel, nextOpenClose } from '@/lib/billing';
 import { formatJapaneseMonthDay, getTodayIso } from '@/lib/crane-utils';
 import { gmailComposeUrl } from '@/lib/gmail-compose';
 import { finitePrice, rememberedUnitPrices, resolveBasePrice, type ModelPrice } from '@/lib/sales-price';
@@ -365,13 +365,8 @@ export default function BillingClient() {
 
   useEffect(() => {
     if (close || !closes.length) return;
-    // 今日の日付にいちばん近い締め日を初期表示にする
-    const now = new Date();
-    const today = now.getDate();
-    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    const dayOf = (key: string) => (key === 'end' ? monthEnd : Number(key));
-    const nearest = [...closes].sort((x, y) => Math.abs(dayOf(x) - today) - Math.abs(dayOf(y) - today))[0];
-    setClose(nearest);
+    // 過ぎた締めは飛ばし、次の締めを開く。25日の翌日は末日締め。
+    setClose(nextOpenClose(closes));
   }, [close, closes]);
 
   const period = anchor && close ? billingPeriod(close, anchor) : null;
