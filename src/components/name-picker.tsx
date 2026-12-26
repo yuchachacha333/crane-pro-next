@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import PickerSheet, { makeHaystack, readingOf, stripCompany, toHiragana, useTouchPad, type SheetItem } from './picker-sheet';
+import PickerSheet, { makeHaystack, pickerLabels, readingOf, stripCompany, toHiragana, useTouchPad, type SheetItem } from './picker-sheet';
 
 export type NameItem = {
   id: string;
@@ -79,16 +79,20 @@ export default function NamePicker({
     return items.filter((item) => matches(item, text)).slice(0, 40);
   }, [filterText, items]);
 
+  const labelById = useMemo(() => {
+    const labels = pickerLabels(items);
+    return new Map(items.map((item, index) => [item.id, labels[index]]));
+  }, [items]);
   const sheetItems = useMemo<SheetItem[]>(
     () =>
       items.map((item) => ({
         id: item.id,
-        label: stripCompany(item.name) || item.name,
+        label: labelById.get(item.id) || stripCompany(item.name) || item.name,
         sub: item.detail || item.searchWord || undefined,
         sort: readingOf(item.kana, item.name),
         haystack: makeHaystack(item.name, stripCompany(item.name), item.kana, item.searchWord, item.detail),
       })),
-    [items]
+    [items, labelById]
   );
   const nameById = useMemo(() => new Map(items.map((item) => [item.id, item.name])), [items]);
 
@@ -249,7 +253,7 @@ export default function NamePicker({
                 }}
                 className="block w-full px-3 py-2 text-left hover:bg-teal-50"
               >
-                <span className="block text-sm font-bold text-slate-900">{stripCompany(item.name) || item.name}</span>
+                <span className="block text-sm font-bold text-slate-900">{labelById.get(item.id) || stripCompany(item.name) || item.name}</span>
                 {item.searchWord ? <span className="block text-[11px] font-medium text-slate-500">{item.searchWord}</span> : null}
               </button>
             ))}

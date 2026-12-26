@@ -64,6 +64,37 @@ export function stripCompany(name: string) {
     .trim();
 }
 
+const COMPANY_KINDS: [string, RegExp][] = [
+  ['株式会社', /株式会社|㈱|（株）|\(株\)/],
+  ['有限会社', /有限会社|㈲|（有）|\(有\)/],
+  ['合同会社', /合同会社/],
+];
+
+export function companyKind(name: string) {
+  const text = String(name || '').normalize('NFKC');
+  return COMPANY_KINDS.find(([, pattern]) => pattern.test(text))?.[0] || '';
+}
+
+/** 屋号が同じ得意先だけ、株式会社・有限会社を残して見分ける */
+export function pickerLabels(items: { id?: string; name: string }[]) {
+  const bases = items.map((item) => stripCompany(item.name) || item.name);
+  const baseCount = new Map<string, number>();
+  for (const base of bases) baseCount.set(base, (baseCount.get(base) ?? 0) + 1);
+  const labels = items.map((item, index) => {
+    const base = bases[index];
+    if ((baseCount.get(base) ?? 0) < 2) return base;
+    const kind = companyKind(item.name);
+    return kind ? `${kind}${base}` : item.name;
+  });
+  const labelCount = new Map<string, number>();
+  for (const label of labels) labelCount.set(label, (labelCount.get(label) ?? 0) + 1);
+  return labels.map((label, index) => {
+    if ((labelCount.get(label) ?? 0) < 2) return label;
+    const id = String(items[index].id || '').trim();
+    return id ? `${label}（${id}）` : label;
+  });
+}
+
 export function toHiragana(value: string) {
   return String(value || '')
     .normalize('NFKC')
