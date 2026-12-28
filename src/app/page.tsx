@@ -145,6 +145,77 @@ function boardNote(row: { notes?: string | null; request_notes?: string | null }
   return notes;
 }
 
+function monthDaySlash(isoDate: string) {
+  const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(isoDate || '').trim();
+  return `${Number(m[2])}/${Number(m[3])}`;
+}
+
+function scheduleTimeLabel(row: {
+  start_time?: string | null;
+  end_time?: string | null;
+  entry_time?: string | null;
+}) {
+  const start = String(row.start_time || '').trim();
+  const end = String(row.end_time || '').trim();
+  const entry = String(row.entry_time || '').trim();
+  if (start && end) return `${start}〜${end}`;
+  if (start) return start;
+  if (entry) return entry;
+  return '';
+}
+
+/** 作業日を変えたとき、配車ボードの備考へ残す文面。 */
+function scheduleChangeNote(
+  original: {
+    work_date?: string | null;
+    start_time?: string | null;
+    end_time?: string | null;
+    entry_time?: string | null;
+  },
+  next: {
+    work_date?: string | null;
+    start_time?: string | null;
+    end_time?: string | null;
+    entry_time?: string | null;
+  }
+) {
+  const fromDate = String(original.work_date || '').trim();
+  const toDate = String(next.work_date || '').trim();
+  if (!fromDate || !toDate || fromDate === toDate) return '';
+
+  const fromTime = scheduleTimeLabel(original);
+  const toTime = scheduleTimeLabel(next);
+  const fromEntry = String(original.entry_time || '').trim();
+  const toEntry = String(next.entry_time || '').trim();
+
+  let note = `${monthDaySlash(fromDate)}→${monthDaySlash(toDate)}に変更`;
+  if (fromTime || toTime) {
+    note +=
+      fromTime === toTime && fromTime
+        ? `（${fromTime}）`
+        : `（${fromTime || '時間未定'}→${toTime || '時間未定'}）`;
+  }
+  const hasWorkClock = Boolean(
+    String(original.start_time || '').trim() ||
+      String(original.end_time || '').trim() ||
+      String(next.start_time || '').trim() ||
+      String(next.end_time || '').trim()
+  );
+  if (hasWorkClock && (fromEntry || toEntry) && fromEntry !== toEntry) {
+    note += ` 入場${fromEntry || '未定'}→${toEntry || '未定'}`;
+  }
+  return note;
+}
+
+function appendBoardNote(notes: string, line: string) {
+  const current = String(notes || '').trim();
+  const added = String(line || '').trim();
+  if (!added) return String(notes || '');
+  if (current.split(/\r?\n/).some((row) => row.trim() === added)) return current;
+  return current ? `${current}\n${added}` : added;
+}
+
 // 付帯（残業・鉄板・高速代・回送・費用など）にあたる商品マスタ。機械・車両は含めない。
 const DUPLICATE_FIELDS = [
   { field: 'operator_name', label: 'オペレーター', clear: { operator_name: '', operator_code: '' } },
@@ -953,6 +1024,10 @@ export default function CraneProApp() {
     }
     setSavingJob(true);
 
+    const originalJob = dispatchesRef.current.find((item) => item.id === selectedJob.id);
+    const changeNote = originalJob ? scheduleChangeNote(originalJob, selectedJob) : '';
+    const notesWithChange = appendBoardNote(originalJob?.notes ?? selectedJob.notes, changeNote);
+
     const basePrice = Number(selectedJob.unit_price || 0);
     const validExtras = extras.filter((e) => e.item_name.trim() !== '' || e.notes.trim() !== '');
     const extraTotal = validExtras.reduce((sum, e) => sum + Number(e.quantity || 0) * Number(e.unit_price || 0), 0);
@@ -973,7 +1048,7 @@ export default function CraneProApp() {
       contact_code: selectedJob.contact_code,
       contact_name: selectedJob.contact_name,
       contact_tel: selectedJob.contact_tel,
-      notes: selectedJob.notes,
+      notes: notesWithChange,
       end_client_name: selectedJob.end_client_name,
       work_location: selectedJob.work_location,
       prime_contractor: selectedJob.prime_contractor,
@@ -2872,6 +2947,9 @@ export default function CraneProApp() {
                         }
                         className="block w-full min-w-0 max-w-full appearance-none h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white"
                       />
+                      <p className="mt-1 text-[11px] font-bold text-slate-500">
+                        日付を変えて保存すると、配車の備考に変更前→変更後と時間が残ります。
+                      </p>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">入場時間</label>
