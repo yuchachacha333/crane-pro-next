@@ -151,61 +151,15 @@ function monthDaySlash(isoDate: string) {
   return `${Number(m[2])}/${Number(m[3])}`;
 }
 
-function scheduleTimeLabel(row: {
-  start_time?: string | null;
-  end_time?: string | null;
-  entry_time?: string | null;
-}) {
-  const start = String(row.start_time || '').trim();
-  const end = String(row.end_time || '').trim();
-  const entry = String(row.entry_time || '').trim();
-  if (start && end) return `${start}〜${end}`;
-  if (start) return start;
-  if (entry) return entry;
-  return '';
-}
-
 /** 作業日を変えたとき、配車ボードの備考へ残す文面。 */
 function scheduleChangeNote(
-  original: {
-    work_date?: string | null;
-    start_time?: string | null;
-    end_time?: string | null;
-    entry_time?: string | null;
-  },
-  next: {
-    work_date?: string | null;
-    start_time?: string | null;
-    end_time?: string | null;
-    entry_time?: string | null;
-  }
+  original: { work_date?: string | null },
+  next: { work_date?: string | null }
 ) {
   const fromDate = String(original.work_date || '').trim();
   const toDate = String(next.work_date || '').trim();
   if (!fromDate || !toDate || fromDate === toDate) return '';
-
-  const fromTime = scheduleTimeLabel(original);
-  const toTime = scheduleTimeLabel(next);
-  const fromEntry = String(original.entry_time || '').trim();
-  const toEntry = String(next.entry_time || '').trim();
-
-  let note = `${monthDaySlash(fromDate)}→${monthDaySlash(toDate)}に変更`;
-  if (fromTime || toTime) {
-    note +=
-      fromTime === toTime && fromTime
-        ? `（${fromTime}）`
-        : `（${fromTime || '時間未定'}→${toTime || '時間未定'}）`;
-  }
-  const hasWorkClock = Boolean(
-    String(original.start_time || '').trim() ||
-      String(original.end_time || '').trim() ||
-      String(next.start_time || '').trim() ||
-      String(next.end_time || '').trim()
-  );
-  if (hasWorkClock && (fromEntry || toEntry) && fromEntry !== toEntry) {
-    note += ` 入場${fromEntry || '未定'}→${toEntry || '未定'}`;
-  }
-  return note;
+  return `${monthDaySlash(fromDate)}→${monthDaySlash(toDate)}に変更`;
 }
 
 function appendBoardNote(notes: string, line: string) {
@@ -2948,7 +2902,7 @@ export default function CraneProApp() {
                         className="block w-full min-w-0 max-w-full appearance-none h-11 px-3 rounded-xl border border-slate-300 font-bold bg-white"
                       />
                       <p className="mt-1 text-[11px] font-bold text-slate-500">
-                        日付を変えて保存すると、配車の備考に変更前→変更後と時間が残ります。
+                        日付を変えて保存すると、配車の備考に変更前→変更後が残ります。
                       </p>
                     </div>
                     <div>
